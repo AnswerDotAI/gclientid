@@ -77,10 +77,7 @@ async def provision_project(
     return project
 
 
-async def delete_project(
-    account:str, # Owner Google account email carrying `cloud-platform` access
-    project:str, # Project ID or `projects/<id>` resource name to soft-delete
-) -> dict|None: # Resource Manager deletion operation response
+async def delete_project(account:str, project:str) -> dict|None:
     "Soft-delete a Cloud project through Resource Manager."
     creds = await cloud_creds(account)
     if not str(project).startswith('projects/'):
@@ -91,10 +88,7 @@ async def delete_project(
     return await _wait_operation(creds, RESOURCE_MANAGER, operation)
 
 
-async def find_organization(
-    creds:Credentials, # Owner credentials with Resource Manager organization search permissions
-    domain:str, # Google Workspace domain (e.g. `'example.com'`)
-) -> dict: # Single matching Resource Manager organization dict
+async def find_organization(creds:Credentials, domain:str) -> dict:
     "Find the single visible Google Cloud organization for a Workspace `domain`."
     result = await _call(creds, 'GET', f'{RESOURCE_MANAGER}/organizations:search', params=dict(query=f'domain:{domain}'))
     organizations = result.get('organizations', [])
@@ -102,23 +96,15 @@ async def find_organization(
     return organizations[0]
 
 
-async def create_project(
-    creds:Credentials, # Owner credentials with Resource Manager create permissions
-    project_id:str, # Globally unique Google Cloud project ID
-    name:str|None=None, # Display name; defaults to `project_id`
-    parent:str|None=None, # Optional parent resource name (e.g. `'organizations/123'`)
-) -> dict: # Created Resource Manager project dict
-    "Create a Google Cloud project through Resource Manager and wait for the operation to finish."
+async def create_project(creds:Credentials, project_id:str, name:str|None=None, parent:str|None=None) -> dict:
+    "Create a Google Cloud project through Resource Manager (`name` defaults to `project_id`; optional `parent` e.g. `'organizations/123'`) and wait for completion."
     body = dict(projectId=project_id, displayName=name or project_id)
     if parent: body['parent'] = parent
     operation = await _call(creds, 'POST', f'{RESOURCE_MANAGER}/projects', json=body)
     return await _wait_operation(creds, RESOURCE_MANAGER, operation)
 
 
-async def find_project(
-    creds:Credentials, # Owner credentials with Resource Manager read permissions
-    project_id:str, # Globally unique Google Cloud project ID to search for
-) -> dict|None: # Resource Manager project dict, or `None` if not found
+async def find_project(creds:Credentials, project_id:str) -> dict|None:
     "Find an accessible Cloud project by its globally unique `project_id`."
     result = await _call(creds, 'GET', f'{RESOURCE_MANAGER}/projects:search', params=dict(query=f'id:{project_id}'))
     matches = [p for p in result.get('projects', []) if p.get('projectId') == project_id]
@@ -129,10 +115,7 @@ async def find_project(
 def _proj_name(project): return project if str(project).startswith('projects/') else f'projects/{project}'
 
 
-async def enabled_apis(
-    creds:Credentials, # Owner credentials with Service Usage read permissions
-    project:str, # Project ID or `projects/<id>` resource name
-) -> set[str]: # Enabled Google API service names
+async def enabled_apis(creds:Credentials, project:str) -> set[str]:
     "Return the set of Google API service names currently enabled on `project`."
     project = _proj_name(project)
     enabled,params = set(),dict(filter='state:ENABLED', pageSize=200)
@@ -143,11 +126,7 @@ async def enabled_apis(
         params['pageToken'] = token
 
 
-async def enable_apis(
-    creds:Credentials, # Owner credentials with Service Usage permissions
-    project:str, # Project ID or `projects/<id>` resource name
-    apis:list[str]|tuple[str, ...], # Google API service names to enable (e.g. `'gmail.googleapis.com'`)
-) -> list[str]: # Newly enabled service names (empty when all were already enabled)
+async def enable_apis(creds:Credentials, project:str, apis:list[str]|tuple[str, ...]) -> list[str]:
     "Enable only missing Google APIs through Service Usage in batches of 20, returning the newly enabled names."
     project = _proj_name(project)
     enabled = await enabled_apis(creds, project)
@@ -170,12 +149,7 @@ def _add_roles(policy, member, roles):
     return policy
 
 
-async def grant_project_roles(
-    creds:Credentials, # Owner credentials with IAM policy permissions on `project`
-    project:str, # Project ID or `projects/<id>` resource name
-    member:str, # IAM principal (e.g. `'user:me@example.com'`)
-    roles:tuple[str, ...]|list[str]=PROJECT_ROLES, # IAM roles to ensure `member` holds
-) -> dict: # Current or updated project IAM policy dict
+async def grant_project_roles(creds:Credentials, project:str, member:str, roles:tuple[str, ...]|list[str]=PROJECT_ROLES) -> dict:
     "Idempotently grant project IAM `roles` to `member`."
     project = _proj_name(project)
     policy = await _call(creds, 'POST', f'{RESOURCE_MANAGER}/{project}:getIamPolicy', json={})
@@ -184,9 +158,7 @@ async def grant_project_roles(
     return await _call(creds, 'POST', f'{RESOURCE_MANAGER}/{project}:setIamPolicy', json=dict(policy=policy))
 
 
-async def cloud_creds(
-    account:str, # Google account email whose stored token holds `cloud-platform` scope
-) -> Credentials: # Valid `google.oauth2.credentials.Credentials` carrying `CLOUD.scopes`
+async def cloud_creds(account:str) -> Credentials:
     "Load the owner's stored token, requiring Google Cloud (`cloud-platform`) access."
     return await oauth_creds(account=account, scopes=CLOUD.scopes)
 
@@ -197,22 +169,13 @@ Browser-driven Console helpers used by `gclientid` when provisioning a first pro
 """
 
 
-async def ensure_project_ui(
-    page:Page, # Signed-in Google Cloud Console page
-    project_id:str, # Google Cloud project ID to ensure
-    name:str|None=None, # Display name when creating; defaults to `project_id`
-    timeout:int=30, # Seconds to wait for each Console step
-) -> str: # Ensured `project_id`
+async def ensure_project_ui(page:Page, project_id:str, name:str|None=None, timeout:int=30) -> str:
     "Create `project_id` through the Cloud Console UI unless it already exists."
     if not await project_exists_ui(page, project_id, timeout): await create_project_ui(page, project_id, name, timeout)
     return project_id
 
 
-async def project_exists_ui(
-    page:Page, # Signed-in Google Cloud Console page
-    project_id:str, # Google Cloud project ID to check
-    timeout:int=10, # Seconds to wait for the Console header to load
-) -> bool: # `True` when the signed-in account can open `project_id`
+async def project_exists_ui(page:Page, project_id:str, timeout:int=10) -> bool:
     "Return whether the signed-in Console account can open `project_id`."
     await page.goto(f'https://console.cloud.google.com/welcome?project={project_id}', timeout=timeout)
     label = f'Copy Project ID to clipboard: {project_id}'
@@ -220,12 +183,7 @@ async def project_exists_ui(
     return bool(tree.find('button', label))
 
 
-async def create_project_ui(
-    page:Page, # Signed-in Google Cloud Console page
-    project_id:str, # Desired globally unique Google Cloud project ID
-    name:str|None=None, # Display name; defaults to `project_id`
-    timeout:int=30, # Seconds to wait for each Console step
-) -> str: # Created `project_id`
+async def create_project_ui(page:Page, project_id:str, name:str|None=None, timeout:int=30) -> str:
     "Create a Google Cloud project through the Cloud Console UI."
     await page.goto(CREATE_URL, timeout=timeout)
     tree = await _wait_ax(page, 'textbox', 'Project name', timeout=timeout)

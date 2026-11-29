@@ -45,11 +45,8 @@ def _apis(names): return tuple(f'{o}.googleapis.com' for o in names.split())
 
 class Preset:
     "OAuth scopes and the Google APIs they require; `+` unions two presets in order."
-    def __init__(
-        self,
-        scopes:tuple[str, ...]|list[str]=(), # OAuth scope URLs
-        apis:tuple[str, ...]|list[str]=(), # Google API service names (e.g. `'gmail.googleapis.com'`)
-    ): self.scopes,self.apis = tuple(dict.fromkeys(scopes)),tuple(dict.fromkeys(apis))
+    def __init__(self, scopes:tuple[str, ...]|list[str]=(), apis:tuple[str, ...]|list[str]=()):
+        self.scopes,self.apis = tuple(dict.fromkeys(scopes)),tuple(dict.fromkeys(apis))
     def __add__(self, o): return Preset(self.scopes + o.scopes, self.apis + o.apis)
     def __repr__(self): return f'Preset(scopes={len(self.scopes)}, apis={len(self.apis)})'
 
@@ -69,11 +66,7 @@ PRESETS = {'cloud': IDENTITY + CLOUD, 'colab': COLAB, 'gmail': GMAIL, 'workspace
     'developer': GOOGLE_APPS + CLOUD, 'workspace-admin': GOOGLE_APPS + WORKSPACE_ADMIN, 'max': MAX}
 
 
-def oauth_config(
-    preset:str='google-apps', # Built-in preset name from `PRESETS`
-    scopes:list[str]|tuple[str, ...]|str|None=None, # Extra OAuth scopes to append
-    apis:list[str]|tuple[str, ...]|str|None=None, # Extra Google API service names to append
-) -> Preset: # Deduplicated `Preset` combining the named preset and any additions
+def oauth_config(preset:str='google-apps', scopes:list[str]|tuple[str, ...]|str|None=None, apis:list[str]|tuple[str, ...]|str|None=None) -> Preset:
     """Resolve a named preset from `PRESETS` plus any extra `scopes` and `apis`.
 
     ```{python}
@@ -107,10 +100,7 @@ SIGNIN_CHALLENGE = r"location.hostname === 'accounts.google.com' && /\/challenge
 Connect to a signed-in Chrome session with `connect_browser`, configure the OAuth app with `configure_app`, create a Web or Desktop client with `create_client`, register redirect URIs with `add_redirects`, and run local or remote PKCE authorization with `authorize_google`.
 """
 
-async def connect_browser(
-    default_browser:bool=True, # Use normal Chrome instead of CDP Chrome?
-    timeout:int=60, # Seconds to wait for normal Chrome's approval
-) -> tuple[CDP, Page]:
+async def connect_browser(default_browser:bool=True, timeout:int=60) -> tuple[CDP, Page]:
     "Connect to Chrome and return its connection and a new page"
     try: cdp = await (CDP.connect(timeout=timeout) if default_browser else CDP.remote())
     except FileNotFoundError: raise RuntimeError('Enable Allow remote debugging in chrome://inspect/#remote-debugging, then retry') from None
@@ -176,10 +166,7 @@ async def _wait_ax(page, role=None, name=None, pred=None, timeout=10):
 def _form(tree): return tree.find('main').find('form')
 
 
-async def console_account(
-    page:Page, # Signed-in Google Cloud Console page
-    timeout:int=10, # Seconds to wait for the Console header to load
-) -> str: # Signed-in Google account email address
+async def console_account(page:Page, timeout:int=10) -> str:
     "Return the email of the Google account signed into the Cloud Console."
     await page.goto('https://console.cloud.google.com/welcome', timeout=timeout)
     tree = await _wait_ax(page, 'button', 'Account:', timeout=timeout)
@@ -268,12 +255,7 @@ async def create_client(
     return config
 
 
-async def add_redirects(
-    page:Page, # Signed-in Google Cloud Console page
-    path:str|Path, # Stored Web client JSON
-    redirects=REDIRECT_URIS, # Redirect URIs that must be registered
-    timeout:int=10, # Seconds to wait for each Console operation
-) -> list:
+async def add_redirects(page:Page, path:str|Path, redirects=REDIRECT_URIS, timeout:int=10) -> list:
     "Register any of `redirects` the Web client lacks, in Google and in its JSON; returns the registered list"
     path = Path(path)
     data = json.loads(path.read_text())
@@ -595,11 +577,7 @@ def _domain_values(tree):
     return [c.name for n in _form(tree).find_all('textbox', 'Authorized domain') for c in n.children]
 
 
-async def set_branding(
-    page:Page, # Signed-in Google Cloud Console page
-    project_id:str, # Google Cloud project ID
-    timeout:int=10, # Seconds to wait for each Console operation
-) -> bool: # `True` when branding fields were updated and saved
+async def set_branding(page:Page, project_id:str, timeout:int=10) -> bool:
     "Set `gclientid`'s homepage, privacy URL, and authorized domain, returning whether anything changed."
     await page.goto(f'https://console.cloud.google.com/auth/branding?project={project_id}', timeout=timeout)
     tree = await _wait_ax(page, 'textbox', 'Application home page', timeout=timeout)
@@ -622,12 +600,7 @@ async def set_branding(
     return True
 
 
-async def set_scopes(
-    page:Page, # Signed-in Google Cloud Console page
-    project_id:str, # Google Cloud project ID
-    scopes:list[str]|tuple[str, ...]=MAX.scopes, # Full scope URLs to ensure are declared on the app
-    timeout:int=10, # Seconds to wait for each Console operation
-) -> list[str]: # Newly added scope URLs (empty when all were already declared)
+async def set_scopes(page:Page, project_id:str, scopes:list[str]|tuple[str, ...]=MAX.scopes, timeout:int=10) -> list[str]:
     "Add missing declared scopes without removing existing scopes, returning the newly added scopes."
     scopes = [s for s in scopes if s.startswith('https://')]
     if not scopes: return []
@@ -659,11 +632,7 @@ async def set_scopes(
     return scopes
 
 
-async def publish_app(
-    page:Page, # Signed-in Google Cloud Console page
-    project_id:str, # Google Cloud project ID
-    timeout:int=10, # Seconds to wait for each Console operation
-) -> None:
+async def publish_app(page:Page, project_id:str, timeout:int=10) -> None:
     "Publish an External OAuth app unless it is already in production; do not use for Internal apps."
     await page.goto(f'https://console.cloud.google.com/auth/audience?project={project_id}', timeout=timeout)
     tree = await _wait_ax(page, 'heading', 'Audience', timeout=timeout)
