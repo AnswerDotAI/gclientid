@@ -1,5 +1,12 @@
 <!-- do not remove -->
 
+## 0.1.8
+
+### Bugs Squashed
+
+- Accept bare project IDs in enabled_apis, enable_apis, and grant_project_roles ([#21](https://github.com/AnswerDotAI/gclientid/pull/21)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.7
 
 ### New Features
