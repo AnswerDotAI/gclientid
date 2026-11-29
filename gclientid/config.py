@@ -23,7 +23,10 @@ def output_dir(path:Path|str|None=None) -> Path:
     return config_dir() if path is None else Path(path).expanduser()
 
 
-def project_id(owner:str, internal:bool=False) -> str:
+def project_id(
+    owner:str, # Email of the Google account that owns the project
+    internal:bool=False, # Append `-internal` for the separate Internal-audience project?
+) -> str: # Deterministic project ID of the form `gclientids-<10 hex>[-internal]`
     """Compute the stable default Google Cloud project ID for `owner`.
 
     Google requires globally unique project IDs, so `owner` is case-folded and SHA-256 hashed.
@@ -36,7 +39,11 @@ def project_id(owner:str, internal:bool=False) -> str:
     return f'gclientids-{hashlib.sha256(owner.casefold().encode()).hexdigest()[:10]}{"-internal" if internal else ""}'
 
 
-def oauth_settings(path:Path|str|None=None, create:bool=False, internal:bool=False) -> Config:
+def oauth_settings(
+    path:Path|str|None=None, # Credential directory; `config_dir()` when `None`
+    create:bool=False, # Create the INI file if it does not exist?
+    internal:bool=False, # Load `config-internal.ini` instead of `config.ini`?
+) -> Config:
     "Load `gclientid` provisioning settings (`config.ini` or `config-internal.ini`)."
     name = 'config-internal.ini' if internal else 'config.ini'
     return Config(output_dir(path), name, create={} if create else None, types=dict(scopes=str.split, apis=str.split))

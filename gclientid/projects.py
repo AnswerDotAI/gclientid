@@ -1,6 +1,6 @@
 """Create, inspect, and soft-delete Google Cloud projects, grant IAM roles, and enable APIs.
 
-REST helpers call Resource Manager and Service Usage using an owner's stored `cloud-platform` token (`cloud_creds`), while the Console UI helpers provide the fallback path for bootstrapping a first project without an existing Cloud token.
+REST helpers call Resource Manager and Service Usage using an owner's stored `cloud-platform` token (`cloud_creds`) and accept either a bare project ID or a `projects/<id>` resource name for `project`, while the Console UI helpers provide the fallback path for bootstrapping a first project without an existing Cloud token.
 
 ```python
 await provision_project(
@@ -149,7 +149,12 @@ def _add_roles(policy, member, roles):
     return policy
 
 
-async def grant_project_roles(creds:Credentials, project:str, member:str, roles:tuple[str, ...]|list[str]=PROJECT_ROLES) -> dict:
+async def grant_project_roles(
+    creds:Credentials, # Owner credentials with IAM policy permissions on `project`
+    project:str, # Project ID or `projects/<id>` resource name
+    member:str, # IAM principal (e.g. `'user:me@example.com'`)
+    roles:tuple[str, ...]|list[str]=PROJECT_ROLES, # IAM roles to ensure `member` holds
+) -> dict: # Current or updated project IAM policy dict
     "Idempotently grant project IAM `roles` to `member`."
     project = _proj_name(project)
     policy = await _call(creds, 'POST', f'{RESOURCE_MANAGER}/{project}:getIamPolicy', json={})
@@ -169,7 +174,12 @@ Browser-driven Console helpers used by `gclientid` when provisioning a first pro
 """
 
 
-async def ensure_project_ui(page:Page, project_id:str, name:str|None=None, timeout:int=30) -> str:
+async def ensure_project_ui(
+    page:Page, # Signed-in Google Cloud Console page
+    project_id:str, # Google Cloud project ID to ensure
+    name:str|None=None, # Display name when creating; defaults to `project_id`
+    timeout:int=30, # Seconds to wait for each Console step
+) -> str: # Ensured `project_id`
     "Create `project_id` through the Cloud Console UI unless it already exists."
     if not await project_exists_ui(page, project_id, timeout): await create_project_ui(page, project_id, name, timeout)
     return project_id
@@ -183,7 +193,12 @@ async def project_exists_ui(page:Page, project_id:str, timeout:int=10) -> bool:
     return bool(tree.find('button', label))
 
 
-async def create_project_ui(page:Page, project_id:str, name:str|None=None, timeout:int=30) -> str:
+async def create_project_ui(
+    page:Page, # Signed-in Google Cloud Console page
+    project_id:str, # Desired globally unique Google Cloud project ID
+    name:str|None=None, # Display name; defaults to `project_id`
+    timeout:int=30, # Seconds to wait for each Console step
+) -> str: # Created `project_id`
     "Create a Google Cloud project through the Cloud Console UI."
     await page.goto(CREATE_URL, timeout=timeout)
     tree = await _wait_ax(page, 'textbox', 'Project name', timeout=timeout)

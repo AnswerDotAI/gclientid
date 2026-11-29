@@ -109,7 +109,11 @@ async def oauth_creds(
     raise ValueError(f'Token {path}{detail}; run `{reauth_cmd(path)}` to authorize it')
 
 
-async def refresh_creds(creds:Credentials, token_path:Path|str|None=None, reauth:bool|None=None) -> Credentials:
+async def refresh_creds(
+    creds:Credentials, # Existing `google.oauth2.credentials.Credentials` instance to refresh
+    token_path:Path|str|None=None, # Destination token JSON file; defaults to `creds.token_path`
+    reauth:bool|None=None, # Run `reauthorize` when Google rejects the refresh (`None` follows store config)
+) -> Credentials: # Refreshed `Credentials` saved to `token_path` when set
     """Refresh `creds` on a worker thread and persist the updated token to `token_path`.
 
     When Google rejects the refresh with `RefreshError` and `reauth` is enabled, runs one `reauthorize` call instead of raising `ValueError`.
@@ -136,7 +140,12 @@ async def reauthorize(token_path:Path|str, scopes:list[str]|tuple[str, ...]|None
     return creds
 
 
-async def logout(token_path:Path|str|None=None, account:str|None=None, internal:bool=False, desktop:bool=False) -> None:
+async def logout(
+    token_path:Path|str|None=None, # Explicit token JSON path (mutually exclusive with `account`)
+    account:str|None=None, # Google account email whose stored token to revoke (mutually exclusive with `token_path`)
+    internal:bool=False, # Select the Internal-audience token when revoking by `account`?
+    desktop:bool=False, # Select the Desktop-client token when revoking by `account`?
+) -> None:
     "Revoke the token with Google and delete its local file; no-op if the file does not exist."
     if account and token_path: raise ValueError('Pass either `account` or `token_path`, not both')
     if not account and not token_path: raise ValueError('Pass `account` or `token_path`')
@@ -152,7 +161,7 @@ async def logout(token_path:Path|str|None=None, account:str|None=None, internal:
 
 
 def token_has_scopes(token_path:Path|str, scopes:list[str]|tuple[str, ...]|None) -> bool:
-    "Return whether the authorized-user token file at `token_path` includes all of `scopes`."
+    "Return whether the authorized-user token file at `token_path` exists and includes all of `scopes` (`None` matches any existing token)."
     token_path = Path(token_path).expanduser()
     if not token_path.exists(): return False
     if scopes is None: return True
@@ -163,18 +172,27 @@ def token_has_scopes(token_path:Path|str, scopes:list[str]|tuple[str, ...]|None)
 """## Helpers"""
 
 
-def token_file(account:str, internal:bool=False, desktop:bool=False, output:Path|str|None=None) -> Path:
+def token_file(
+    account:str, # Authorized Google account email
+    internal:bool=False, # Token for the Internal-audience client?
+    desktop:bool=False, # Token for the Desktop client?
+    output:Path|str|None=None, # Credential directory; `$XDG_CONFIG_HOME/gclientid` if omitted
+) -> Path: # Path to `oauth-token-<account>[-internal][-desktop].json`
     "Return the path of the stored authorized-user token JSON for `account`."
     return output_dir(output)/f'oauth-token-{quote(account.casefold(), safe="@._+-")}{_suffix(internal, desktop)}.json'
 
 
-def client_file(internal:bool=False, desktop:bool=False, output:Path|str|None=None) -> Path:
+def client_file(
+    internal:bool=False, # The Internal-audience client?
+    desktop:bool=False, # The Desktop client instead of the Web client?
+    output:Path|str|None=None, # Credential directory; `$XDG_CONFIG_HOME/gclientid` if omitted
+) -> Path: # Path to `oauth-client[-internal][-desktop].json`
     "Return the path of the stored OAuth client JSON."
     return output_dir(output)/f'oauth-client{_suffix(internal, desktop)}.json'
 
 
 def token_name(token_path:Path|str) -> tuple[str, bool, bool]:
-    """Decode `(account, internal, desktop)` from a stored token filename.
+    """Decode `(account, internal, desktop)` from a stored token filename (`account` is `''` if it does not match `oauth-token-*`).
 
     ```{python}
     p = token_file('Me@Example.com', internal=True, desktop=True)
