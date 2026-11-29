@@ -91,8 +91,12 @@ async def find_project(creds, project_id):
     return matches[0] if matches else None
 
 
+def _proj_name(project): return project if str(project).startswith('projects/') else f'projects/{project}'
+
+
 async def enabled_apis(creds, project):
     "Service names currently enabled on a project"
+    project = _proj_name(project)
     enabled,params = set(),dict(filter='state:ENABLED', pageSize=200)
     while True:
         result = await _call(creds, 'GET', f'{SERVICE_USAGE}/{project}/services', params=params)
@@ -103,6 +107,7 @@ async def enabled_apis(creds, project):
 
 async def enable_apis(creds, project, apis):
     "Enable only missing Google APIs through Service Usage, returning the newly enabled names"
+    project = _proj_name(project)
     enabled = await enabled_apis(creds, project)
     apis = [a for a in dict.fromkeys(apis) if a not in enabled]
     for i in range(0, len(apis), 20):
@@ -125,6 +130,7 @@ def _add_roles(policy, member, roles):
 
 async def grant_project_roles(creds, project, member, roles=PROJECT_ROLES):
     "Idempotently grant project IAM roles to a member"
+    project = _proj_name(project)
     policy = await _call(creds, 'POST', f'{RESOURCE_MANAGER}/{project}:getIamPolicy', json={})
     if all(any(b.get('role') == role and member in b.get('members', []) for b in policy.get('bindings', [])) for role in roles): return policy
     _add_roles(policy, member, roles)
