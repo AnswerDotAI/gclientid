@@ -103,7 +103,7 @@ async def provision(
         if not owner:
             creds = await _owner_creds(output, path, email, cdp, internal, desktop, remote, open_browser)
             print(f'Checking {len(declared.apis)} Google APIs through Service Usage...')
-            await enable_apis(creds, f'projects/{project}', declared.apis)
+            await enable_apis(creds, project, declared.apis)
         config_path = _save_settings(cfg, project=project, name=name, preset=preset, scopes=' '.join(scopes), apis=' '.join(apis),
             audience='internal' if internal else 'external', browser='cdp-chrome' if cdp_chrome else 'chrome', reauth='true')
         if authorize and not remote:

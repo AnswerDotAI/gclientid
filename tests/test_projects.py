@@ -1,4 +1,4 @@
-from gclientid.projects import _add_roles
+from gclientid.projects import _add_roles, _proj_name
 
 
 def test_add_roles():
@@ -9,3 +9,8 @@ def test_add_roles():
         dict(role='roles/new', members=['user:j@answer.ai'])]
     _add_roles(policy, 'user:j@answer.ai', ['roles/new'])
     assert policy['bindings'][1]['members'] == ['user:j@answer.ai']
+
+
+def test_proj_name():
+    assert _proj_name('my-proj') == 'projects/my-proj'
+    assert _proj_name('projects/123') == 'projects/123'
