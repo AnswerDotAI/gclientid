@@ -121,8 +121,7 @@ def _refresh_error(creds, err):
 async def oauth_creds(token_path=None, scopes=None, account=None, internal=False, desktop=False, reauth=None):
     """OAuth creds from a token file, or from the stored token for `account` (`internal` and `desktop` select the client).
 
-    `reauth` runs `gclientid-auth` in the configured browser when the token is missing, lacks `scopes`, or can no longer be
-    refreshed; None follows the store's `reauth` setting.
+    `reauth` runs `gclientid-auth` in the configured browser when the token is missing, lacks `scopes`, or can no longer be refreshed; None follows the store's `reauth` setting.
 
     `@allow` is applied at definition so every imported copy is the sandbox-tracked wrapper:
     an expired token is refreshed on a worker thread, where only a tracked call's context survives the audit."""
