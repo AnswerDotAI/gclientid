@@ -1,3 +1,16 @@
+"""Load, refresh, re-authorize, and revoke stored Google OAuth tokens.
+
+`gclientid` stores OAuth client and authorized-user token JSON files under `$XDG_CONFIG_HOME/gclientid/` (normally `~/.config/gclientid/`). Call `oauth_creds` to load and transparently refresh a stored token without blocking the asyncio event loop, `refresh_creds` to refresh an existing `Credentials` object, `reauthorize` to re-run browser consent when scopes are missing or a refresh fails, and `logout` to revoke and delete a token.
+
+```python
+creds = await oauth_creds(account='me@example.com', scopes=['https://www.googleapis.com/auth/drive'])
+```
+
+Token functions raise `ValueError` for ambiguous or missing selectors, missing or invalid tokens when `reauth` is disabled, unrecoverable refresh failures, or non-`gclientid` filenames passed to `reauthorize`, and `google.auth.exceptions.TransportError` or `httpx2.HTTPError` on network failures.
+"""
+# - order: 1
+# - title: Credentials and authorization
+
 import asyncio, json, shlex
 from pathlib import Path
 from urllib.parse import quote, unquote
@@ -10,6 +23,8 @@ from google.oauth2.credentials import Credentials
 from pyskills.core import allow
 
 from .config import oauth_settings, output_dir
+
+__all__ = ['oauth_creds', 'refresh_creds', 'reauthorize', 'logout', 'token_has_scopes', 'token_file', 'client_file', 'token_name', 'reauth_cmd']
 
 
 class _HttpxResponse(transport.Response):
@@ -33,66 +48,10 @@ class _HttpxRequest(transport.Request):
 def _suffix(internal=False, desktop=False): return ('-internal' if internal else '') + ('-desktop' if desktop else '')
 
 
-def client_file(
-    internal:bool=False, # The Internal-audience client?
-    desktop:bool=False, # The Desktop client instead of the Web client?
-    output:Path=None, # Credential directory; $XDG_CONFIG_HOME/gclientid if omitted
-):
-    "Path of the stored OAuth client JSON"
-    return output_dir(output)/f'oauth-client{_suffix(internal, desktop)}.json'
-
-
-def token_file(
-    account:str, # Authorized Google account email
-    internal:bool=False, # Token for the Internal-audience client?
-    desktop:bool=False, # Token for the Desktop client?
-    output:Path=None, # Credential directory; $XDG_CONFIG_HOME/gclientid if omitted
-):
-    "Path of the stored authorized-user token JSON for `account`"
-    return output_dir(output)/f'oauth-token-{quote(account.casefold(), safe="@._+-")}{_suffix(internal, desktop)}.json'
-
-
-def token_name(token_path):
-    "The `(account, internal, desktop)` a stored token's filename encodes; account is '' for a file named some other way"
-    stem,flags = Path(token_path).stem,{}
-    for flag in ('desktop', 'internal'):
-        if stem.endswith(f'-{flag}'): stem,flags[flag] = stem.removesuffix(f'-{flag}'),True
-    account = unquote(stem.removeprefix('oauth-token-')) if stem.startswith('oauth-token-') else ''
-    return account,flags.get('internal', False),flags.get('desktop', False)
-
-
-def reauth_cmd(token_path):
-    "The `gclientid-auth` command that recreates the token stored at `token_path`"
-    account,internal,desktop = token_name(token_path)
-    return shlex.join(['gclientid-auth', *([account] if account else []), *(['--internal'] if internal else []), *(['--desktop'] if desktop else [])])
-
-
 def _reauth_default(token_path):
     "Whether the store holding `token_path` asks for automatic re-authorization (`reauth = true` in its config)"
     account,internal,_ = token_name(token_path)
     return bool(account) and oauth_settings(Path(token_path).parent, internal=internal).get('reauth') == 'true'
-
-
-async def reauthorize(token_path, scopes=None):
-    "Run the stored token's `gclientid-auth` in the configured browser, adding `scopes`, and return the fresh credentials"
-    from .cli import authorize_account
-    path = Path(token_path)
-    account,internal,desktop = token_name(path)
-    if not account: raise ValueError(f'Cannot re-authorize {path}: not a gclientid token file')
-    cfg = oauth_settings(path.parent, internal=internal)
-    await authorize_account(account, path.parent, scopes=scopes, internal=internal, desktop=desktop, cdp_chrome=cfg.get('browser') == 'cdp-chrome')
-    creds = Credentials.from_authorized_user_file(str(path))
-    creds.token_path = path
-    return creds
-
-
-def token_has_scopes(token_path, scopes):
-    "Whether the authorized-user token file at `token_path` includes all of `scopes`"
-    token_path = Path(token_path).expanduser()
-    if not token_path.exists(): return False
-    if scopes is None: return True
-    saved = set(json.loads(token_path.read_text()).get('scopes', []))
-    return set(scopes).issubset(saved)
 
 
 def _save_creds(creds, token_path):
@@ -117,14 +76,24 @@ def _refresh_error(creds, err):
     return ValueError(f'Token refresh failed; run `{cmd}` to reauthorize')
 
 
+"""## Loading, refreshing, and revoking tokens"""
+
+
 @allow
-async def oauth_creds(token_path=None, scopes=None, account=None, internal=False, desktop=False, reauth=None):
-    """OAuth creds from a token file, or from the stored token for `account` (`internal` and `desktop` select the client).
+async def oauth_creds(
+    token_path:Path|str|None=None, # Explicit authorized-user token JSON path (mutually exclusive with `account`)
+    scopes:list[str]|tuple[str, ...]|None=None, # Required OAuth scopes; `None` accepts whatever scopes the token already holds
+    account:str|None=None, # Google account email whose stored token to load (mutually exclusive with `token_path`)
+    internal:bool=False, # Select the Internal-audience token when loading by `account`?
+    desktop:bool=False, # Select the Desktop-client token when loading by `account`?
+    reauth:bool|None=None, # Run `gclientid-auth` on missing/insufficient/expired tokens (`None` follows store `reauth` config)
+) -> Credentials: # Valid `google.oauth2.credentials.Credentials` with `.token_path` attached
+    """Load OAuth credentials from `token_path` or from the stored token for `account`.
 
-    `reauth` runs `gclientid-auth` in the configured browser when the token is missing, lacks `scopes`, or can no longer be refreshed; None follows the store's `reauth` setting.
+    Refreshes expired tokens asynchronously via `refresh_creds` and writes updated tokens back to disk. When `reauth` is enabled (or `None` with `reauth = true` in the store config), missing tokens, missing `scopes`, or rejected refreshes trigger one browser `reauthorize` pass.
 
-    `@allow` is applied at definition so every imported copy is the sandbox-tracked wrapper:
-    an expired token is refreshed on a worker thread, where only a tracked call's context survives the audit."""
+    `@allow` is applied at definition so every imported copy is the sandbox-tracked wrapper: an expired token is refreshed on a worker thread, where only a tracked call's context survives the audit.
+    """
     if account and token_path: raise ValueError('Pass either `account` or `token_path`, not both')
     if not account and not token_path: raise ValueError('Pass `account` or `token_path`')
     path = Path(token_path).expanduser() if token_path else token_file(account, internal, desktop)
@@ -140,10 +109,15 @@ async def oauth_creds(token_path=None, scopes=None, account=None, internal=False
     raise ValueError(f'Token {path}{detail}; run `{reauth_cmd(path)}` to authorize it')
 
 
-async def refresh_creds(creds, token_path=None, reauth=None):
-    """Refresh `creds` without blocking the event loop, saving to `token_path` (default: the file they were loaded from).
+async def refresh_creds(
+    creds:Credentials, # Existing `google.oauth2.credentials.Credentials` instance to refresh
+    token_path:Path|str|None=None, # Destination token JSON file; defaults to `creds.token_path`
+    reauth:bool|None=None, # Run `reauthorize` when Google rejects the refresh (`None` follows store config)
+) -> Credentials: # Refreshed `Credentials` saved to `token_path` when set
+    """Refresh `creds` on a worker thread and persist the updated token to `token_path`.
 
-    When Google rejects the refresh, `reauth` (None: the store's setting) runs one `gclientid-auth` instead of raising."""
+    When Google rejects the refresh with `RefreshError` and `reauth` is enabled, runs one `reauthorize` call instead of raising `ValueError`.
+    """
     token_path = ifnone(token_path, getattr(creds, 'token_path', None))
     try: await asyncio.to_thread(creds.refresh, _HttpxRequest())
     except RefreshError as e:
@@ -153,8 +127,29 @@ async def refresh_creds(creds, token_path=None, reauth=None):
     return creds
 
 
-async def logout(token_path=None, account=None, internal=False, desktop=False):
-    "Revoke and remove the token selected by `account` (with `internal`/`desktop`) or `token_path`; no-op if it does not exist"
+async def reauthorize(
+    token_path:Path|str, # Stored `gclientid` token JSON path encoding account and client flags
+    scopes:list[str]|tuple[str, ...]|None=None, # Extra OAuth scopes to request alongside the stored preset
+) -> Credentials: # Fresh `Credentials` loaded from `token_path` with `.token_path` set
+    "Run the stored token's `gclientid-auth` workflow in the configured browser, adding `scopes`, and return fresh credentials."
+    from .cli import authorize_account
+    path = Path(token_path)
+    account,internal,desktop = token_name(path)
+    if not account: raise ValueError(f'Cannot re-authorize {path}: not a gclientid token file')
+    cfg = oauth_settings(path.parent, internal=internal)
+    await authorize_account(account, path.parent, scopes=scopes, internal=internal, desktop=desktop, cdp_chrome=cfg.get('browser') == 'cdp-chrome')
+    creds = Credentials.from_authorized_user_file(str(path))
+    creds.token_path = path
+    return creds
+
+
+async def logout(
+    token_path:Path|str|None=None, # Explicit token JSON path (mutually exclusive with `account`)
+    account:str|None=None, # Google account email whose stored token to revoke (mutually exclusive with `token_path`)
+    internal:bool=False, # Select the Internal-audience token when revoking by `account`?
+    desktop:bool=False, # Select the Desktop-client token when revoking by `account`?
+) -> None:
+    "Revoke the token with Google and delete its local file; no-op if the file does not exist."
     if account and token_path: raise ValueError('Pass either `account` or `token_path`, not both')
     if not account and not token_path: raise ValueError('Pass `account` or `token_path`')
     path = Path(token_path).expanduser() if token_path else token_file(account, internal, desktop)
@@ -166,3 +161,67 @@ async def logout(token_path=None, account=None, internal=False, desktop=False):
             r = await c.post('https://oauth2.googleapis.com/revoke', data={'token': tok})
             if r.status_code != 400: r.raise_for_status()
     path.unlink()
+
+
+def token_has_scopes(
+    token_path:Path|str, # Authorized-user token JSON path to check
+    scopes:list[str]|tuple[str, ...]|None, # Required OAuth scopes (`None` matches any existing token)
+) -> bool: # `True` when `token_path` exists and includes every scope in `scopes`
+    "Return whether the authorized-user token file at `token_path` includes all of `scopes`."
+    token_path = Path(token_path).expanduser()
+    if not token_path.exists(): return False
+    if scopes is None: return True
+    saved = set(json.loads(token_path.read_text()).get('scopes', []))
+    return set(scopes).issubset(saved)
+
+
+"""## Helpers"""
+
+
+def token_file(
+    account:str, # Authorized Google account email
+    internal:bool=False, # Token for the Internal-audience client?
+    desktop:bool=False, # Token for the Desktop client?
+    output:Path|str|None=None, # Credential directory; `$XDG_CONFIG_HOME/gclientid` if omitted
+) -> Path: # Path to `oauth-token-<account>[-internal][-desktop].json`
+    "Return the path of the stored authorized-user token JSON for `account`."
+    return output_dir(output)/f'oauth-token-{quote(account.casefold(), safe="@._+-")}{_suffix(internal, desktop)}.json'
+
+
+def client_file(
+    internal:bool=False, # The Internal-audience client?
+    desktop:bool=False, # The Desktop client instead of the Web client?
+    output:Path|str|None=None, # Credential directory; `$XDG_CONFIG_HOME/gclientid` if omitted
+) -> Path: # Path to `oauth-client[-internal][-desktop].json`
+    "Return the path of the stored OAuth client JSON."
+    return output_dir(output)/f'oauth-client{_suffix(internal, desktop)}.json'
+
+
+def token_name(
+    token_path:Path|str, # Stored token filename or path
+) -> tuple[str, bool, bool]: # `(account, internal, desktop)`; `account` is `''` if the filename does not match `oauth-token-*`
+    """Decode `(account, internal, desktop)` from a stored token filename.
+
+    ```{python}
+    p = token_file('Me@Example.com', internal=True, desktop=True)
+    assert token_name(p) == ('me@example.com', True, True)
+    ```
+    """
+    stem,flags = Path(token_path).stem,{}
+    for flag in ('desktop', 'internal'):
+        if stem.endswith(f'-{flag}'): stem,flags[flag] = stem.removesuffix(f'-{flag}'),True
+    account = unquote(stem.removeprefix('oauth-token-')) if stem.startswith('oauth-token-') else ''
+    return account,flags.get('internal', False),flags.get('desktop', False)
+
+
+def reauth_cmd(
+    token_path:Path|str, # Stored token path to recreate
+) -> str: # Shell-quoted `gclientid-auth` command string
+    """Build the `gclientid-auth` shell command that recreates `token_path`.
+
+    ```{python}
+    assert reauth_cmd(token_file('me@example.com', desktop=True)) == 'gclientid-auth me@example.com --desktop'
+    ```
+    """
+    account,internal,desktop = token_name(token_path)
+    return shlex.join(['gclientid-auth', *([account] if account else []), *(['--internal'] if internal else []), *(['--desktop'] if desktop else [])])

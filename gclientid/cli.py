@@ -1,3 +1,17 @@
+"""High-level provisioning and account-authorization workflows behind `gclientid` and `gclientid-auth`.
+
+`provision` and `authorize_account` expose the `gclientid` and `gclientid-auth` CLI commands directly as async Python functions.
+
+```python
+await provision(desktop=True, cdp_chrome=True)
+token_path = await authorize_account('me@example.com', desktop=True, cdp_chrome=True)
+```
+
+Commands raise `ValueError` for invalid flag combinations or missing email addresses, `PermissionError` when the credential directory is not writable, and `RuntimeError` for browser or Google Cloud Console failures.
+"""
+# - order: 2
+# - title: Provisioning and CLI workflows
+
 import tempfile
 from pathlib import Path
 from typing import Annotated
@@ -10,6 +24,8 @@ from .creds import client_file, oauth_creds, token_file
 from .oauth import (CLOUD, MAX, REDIRECT_URIS, Preset, add_redirects, authorize_google, configure_app,
     connect_browser, console_account, create_client)
 from .projects import enable_apis, ensure_project_ui, provision_project
+
+__all__ = ['provision', 'authorize_account']
 
 
 def _check_output_writable(output):
@@ -52,22 +68,25 @@ async def _owner_creds(output, path, account, cdp, internal=False, desktop=False
 async def provision(
     project:str=None, # Google Cloud project ID; the saved one, else the owner's stable `gclientids-*` ID
     name:str='gclientids', # OAuth application and client name
-    output:Path=None, # Credential directory; $XDG_CONFIG_HOME/gclientid if omitted
+    output:Path=None, # Credential directory; `$XDG_CONFIG_HOME/gclientid` if omitted
     owner:str=None, # Existing Cloud account for project creation; otherwise bootstrap through Cloud Console
-    account:str=None, # Google account email to authorize when `authorize`
-    preset:str=None, # Default scope preset for later authorization; the saved one, else google-apps
+    account:str=None, # Google account email to authorize when `authorize` is `True`
+    preset:str=None, # Default scope preset for later authorization; the saved one, else `google-apps`
     scopes=None, # Additional OAuth scopes to declare, beyond `max`
     apis=None, # Additional Google API service names to enable, beyond `max`
     redirects=None, # Additional Web client redirect URIs, beyond the defaults
-    internal:bool=False, # Use the Internal-audience project and its separate *-internal credential files?
+    internal:bool=False, # Use the Internal-audience project and its separate `*-internal` credential files?
     desktop:bool=False, # Ensure the Desktop client instead of the Web client?
     accept_terms:bool=True, # Accept Google's API Services terms automatically?
     cdp_chrome:bool=False, # Use dedicated CDP Chrome instead of normal Chrome?
     authorize:bool=False, # Also authorize `account` after provisioning?
     remote:bool=False, # Authorize through appapis copy/paste instead of the local callback?
     open_browser:bool=True, # Open the appapis authorization URL in the default browser?
-):
-    "Ensure the project, its APIs and OAuth app, and one client exist, then optionally authorize an account"
+) -> Path: # Path to the saved OAuth client JSON file
+    """Ensure the Cloud project, its APIs and OAuth app, and one client exist, then optionally authorize an account.
+
+    Safe to re-run: reuses an existing project and client, updates only missing redirect URIs or enabled APIs, saves settings to `config.ini` (or `config-internal.ini`), and returns the saved client JSON path.
+    """
     if account and not authorize: raise ValueError('--account requires --authorize')
     if owner and '@' not in owner: raise ValueError('--owner must be a Google account email')
     if internal and not owner: raise ValueError('--internal requires an --owner with cloud-platform access')
@@ -127,16 +146,16 @@ async def provision(
 
 async def authorize_account(
     account:str, # Google account email to authorize
-    output:Path=None, # Credential directory; $XDG_CONFIG_HOME/gclientid if omitted
-    preset:str=None, # Scope preset; the saved default, else google-apps
+    output:Path=None, # Credential directory; `$XDG_CONFIG_HOME/gclientid` if omitted
+    preset:str=None, # Scope preset; the saved default, else `google-apps`
     scopes=None, # Additional OAuth scopes
     internal:bool=False, # Use the separately stored Internal OAuth client and token?
     desktop:bool=False, # Use the Desktop client and its token instead of the Web client?
     cdp_chrome:bool=False, # Use dedicated CDP Chrome instead of normal Chrome?
     remote:bool=False, # Use appapis copy/paste instead of the local callback (Web clients only)?
     open_browser:bool=True, # Open the appapis authorization URL in the default browser?
-):
-    "Authorize `account` with an existing OAuth client and save its token"
+) -> Path: # Path to the saved authorized-user token JSON file
+    "Authorize `account` with an existing OAuth client and save its refreshable token."
     output = output_dir(output)
     path = client_file(internal, desktop, output)
     cfg = oauth_settings(output, internal=internal)
