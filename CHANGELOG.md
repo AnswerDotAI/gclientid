@@ -1,5 +1,12 @@
 <!-- do not remove -->
 
+## 0.1.9
+
+### New Features
+
+- Add gclientid.skill, promote Console helpers, adopt fastcdp 0.0.34, and migrate docs to fastship ([#22](https://github.com/AnswerDotAI/gclientid/pull/22)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.8
 
 ### Bugs Squashed
