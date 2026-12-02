@@ -15,20 +15,21 @@ classifiers = [
   "Programming Language :: Python :: 3 :: Only",
 ]
 
-dependencies = ["fastcdp>=0.0.11", "fastcore>=2.2.16", "google-auth>=2.57.0", "httpx2>=2.12.0", "pyskills>=0.0.29"]
+dependencies = ["fastcdp>=0.0.34", "fastcore>=2.2.18", "google-auth>=2.57.0", "httpx2>=2.12.0", "pyskills>=0.0.29"]
 
 [project.scripts]
 gclientid = "gclientid.cli:main"
 gclientid-auth = "gclientid.cli:auth"
 
-[project.entry-points.nbdev]
+[project.entry-points.fastship]
 gclientid = "gclientid._modidx:d"
+
+[project.entry-points.pyskills]
+gclientid = "gclientid.skill"
 
 [project.optional-dependencies]
 dev = [
   "fastship",
-  "build",
-  "twine",
 ]
 
 [project.urls]

@@ -20,7 +20,7 @@ import httpx2
 from fastcdp import Page
 
 from .creds import oauth_creds, refresh_creds
-from .oauth import CLOUD, _wait_ax
+from .oauth import CLOUD, console_form, wait_ax
 from google.oauth2.credentials import Credentials
 
 __all__ = [
@@ -189,7 +189,7 @@ async def project_exists_ui(page:Page, project_id:str, timeout:int=10) -> bool:
     "Return whether the signed-in Console account can open `project_id`."
     await page.goto(f'https://console.cloud.google.com/welcome?project={project_id}', timeout=timeout)
     label = f'Copy Project ID to clipboard: {project_id}'
-    tree = await _wait_ax(page, 'button', pred=lambda n: n.name in (label, 'Create or select a project'), timeout=timeout)
+    tree = await wait_ax(page, 'button', pred=lambda n: n.name in (label, 'Create or select a project'), timeout=timeout)
     return bool(tree.find('button', label))
 
 
@@ -201,16 +201,15 @@ async def create_project_ui(
 ) -> str: # Created `project_id`
     "Create a Google Cloud project through the Cloud Console UI."
     await page.goto(CREATE_URL, timeout=timeout)
-    tree = await _wait_ax(page, 'textbox', 'Project name', timeout=timeout)
-    form = tree.find('main').find('form')
-    await page.fill_text(form.find_id('textbox', 'Project name'), name or project_id)
-    tree = await _wait_ax(page, 'button', 'Edit the project id.', timeout=timeout)
-    await page.click(tree.find('main').find('form').find_id('button', 'Edit the project id.'))
-    tree = await _wait_ax(page, 'textbox', 'Project ID', timeout=timeout)
-    await page.fill_text(tree.find('main').find('form').find_id('textbox', 'Project ID'), project_id)
-    tree = await _wait_ax(page, 'button', 'Create', timeout=timeout)
-    await page.click(tree.find('main').find('form').find_id('button', 'Create'))
-    await _wait_ax(page, 'button', f'Navigate to {project_id} project', timeout=timeout)
+    tree = await wait_ax(page, 'textbox', 'Project name', timeout=timeout)
+    await page.fill_text(console_form(tree).find('textbox', 'Project name'), name or project_id)
+    tree = await wait_ax(page, 'button', 'Edit the project id.', timeout=timeout)
+    await page.click(console_form(tree).find('button', 'Edit the project id.'))
+    tree = await wait_ax(page, 'textbox', 'Project ID', timeout=timeout)
+    await page.fill_text(console_form(tree).find('textbox', 'Project ID'), project_id)
+    tree = await wait_ax(page, 'button', 'Create', timeout=timeout)
+    await page.click(console_form(tree).find('button', 'Create'))
+    await wait_ax(page, 'button', f'Navigate to {project_id} project', timeout=timeout)
     return project_id
 
 

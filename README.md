@@ -222,7 +222,7 @@ await provision(desktop=True, cdp_chrome=True)
 token_path = await authorize_account('me@example.com', desktop=True, cdp_chrome=True)
 ```
 
-Each Console step is its own function taking a signed-in page: `console_account`, `ensure_project_ui`, `configure_app`, `create_client`, and `add_redirects`. For finer control, call `setup_auth`, `set_branding`, `set_scopes`, and `publish_app` separately instead of `configure_app`. `set_branding` returns whether it changed anything. `set_scopes` adds missing scopes and returns the added list. `publish_app` is for External apps. See [AGENTS.md](AGENTS.md) for the semi-interactive workflow and credential-file handoff.
+Each Console step is its own function taking a signed-in page: `console_account`, `ensure_project_ui`, `configure_app`, `create_client`, and `add_redirects`. For finer control, call `setup_auth`, `set_branding`, `set_scopes`, and `publish_app` separately instead of `configure_app`. `set_branding` returns whether it changed anything. `set_scopes` adds missing scopes and returns the added list. `publish_app` is for External apps. See `doc(gclientid.skill)` for the semi-interactive workflow and credential-file handoff.
 
 `enable_apis` uses Service Usage with Cloud credentials. `provision_project` handles both the project and API steps through REST:
 
@@ -263,7 +263,7 @@ from gclientid import delete_project
 await delete_project('me@example.com', project_id)
 ```
 
-See [DEV.md](DEV.md) for the API and remaining Cloud Console implementation details, and [PRIVACY.md](PRIVACY.md) for the privacy policy.
+See [DEV.md](DEV.md) for the API and remaining Cloud Console implementation details, and the [privacy policy](https://answerdotai.github.io/gclientid/privacy/).
 
 ## Development
 
