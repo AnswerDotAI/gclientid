@@ -1,5 +1,12 @@
 <!-- do not remove -->
 
+## 0.1.10
+
+### New Features
+
+- Use fastcore `atomic_save` and `mkdir_private` for private credential files and directories ([#23](https://github.com/AnswerDotAI/gclientid/issues/23))
+
+
 ## 0.1.9
 
 ### New Features
