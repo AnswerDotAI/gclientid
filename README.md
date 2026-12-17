@@ -174,7 +174,7 @@ oauth-client-internal.json
 oauth-token-alice@example.com-internal.json
 ```
 
-`config.ini` records the project, application name, default preset, custom scopes/APIs, the browser you use, and whether tokens re-authorize automatically. `oauth-client.json` holds Google's Web client and `oauth-client-desktop.json` the Desktop client, in the `web` and `installed` shapes Google's own downloads use. Each verified account gets one `oauth-token-<account>.json` per client in google-auth's authorized-user format. Credential JSON files are written with mode `0600`.
+`config.ini` records the project, application name, default preset, custom scopes/APIs, the browser you use, and whether tokens re-authorize automatically. `oauth-client.json` holds Google's Web client and `oauth-client-desktop.json` the Desktop client, in the `web` and `installed` shapes Google's own downloads use. Each verified account gets one `oauth-token-<account>.json` per client in google-auth's authorized-user format. Credential JSON files are written with private permissions (`0600`, or `0640` when both `$HOME` and the parent directory have setgid with matching GIDs).
 
 gclientid also loads, refreshes, and revokes these tokens, and [fastgws](https://answerdotai.github.io/fastgws/) re-exports the same functions from `fastgws.auth`. A refresh failure names the `gclientid-auth` command that recreates the grant:
 

@@ -17,6 +17,7 @@ from urllib.parse import quote, unquote
 
 import httpx2
 from fastcore.basics import ifnone
+from fastcore.xtras import atomic_save
 from google.auth import transport
 from google.auth.exceptions import RefreshError, TransportError
 from google.oauth2.credentials import Credentials
@@ -57,12 +58,10 @@ def _reauth_default(token_path):
 def _save_creds(creds, token_path):
     "Write `creds` back over the token file, keeping the verified `account`"
     token_path = Path(token_path).expanduser()
-    token_path.parent.mkdir(parents=True, exist_ok=True)
     existing = json.loads(token_path.read_text()) if token_path.exists() else {}
     data = {**existing, **json.loads(creds.to_json())}
     if existing.get('account'): data['account'] = existing['account']
-    token_path.write_text(json.dumps(data))
-    token_path.chmod(0o600)
+    with atomic_save(token_path, 'w', private=True) as f: f.write(json.dumps(data))
     creds.token_path = token_path
     return creds
 

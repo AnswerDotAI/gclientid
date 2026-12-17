@@ -9,6 +9,7 @@ import hashlib
 from pathlib import Path
 
 from fastcore.xdg import Config, xdg_config_home
+from fastcore.xtras import mkdir_private
 
 __all__ = ['config_dir', 'output_dir', 'project_id', 'oauth_settings']
 
@@ -45,5 +46,7 @@ def oauth_settings(
     internal:bool=False, # Load `config-internal.ini` instead of `config.ini`?
 ) -> Config:
     "Load `gclientid` provisioning settings (`config.ini` or `config-internal.ini`)."
+    d = output_dir(path)
+    if create: mkdir_private(d)
     name = 'config-internal.ini' if internal else 'config.ini'
-    return Config(output_dir(path), name, create={} if create else None, types=dict(scopes=str.split, apis=str.split))
+    return Config(d, name, create={} if create else None, types=dict(scopes=str.split, apis=str.split))

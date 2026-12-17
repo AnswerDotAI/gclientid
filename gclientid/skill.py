@@ -11,7 +11,7 @@ r"""Create personal Google Cloud projects and OAuth clients, navigate Google Clo
 - end-to-end (`gclientid.cli`): `provision` and `authorize_account` converge safely on reruns
 - Console automation (`gclientid.oauth`): granular OAuth steps (`console_account`, `configure_app` or `setup_auth`/`set_branding`/`set_scopes`/`publish_app`, `create_client`, `add_redirects`), general Console helpers (`wait_ax`, `wait_google`, `wait_saved`, `console_form`, `signin_challenge`, `wait_signin`), open-form helpers (`add_redirect_fields`, `redirect_values`, `domain_values`), and presets (`oauth_config`; provisioning declares and enables `max` once so later authorizations pick subsets without revisiting Console)
 - projects and APIs (`gclientid.projects`): REST lifecycle (`provision_project`, `enable_apis`, `delete_project`, etc. via `cloud_creds` owner `cloud-platform` token) and Console UI fallbacks (`ensure_project_ui`, `project_exists_ui`, `create_project_ui`)
-- token store and config (`gclientid.creds`, `gclientid.config`): `$XDG_CONFIG_HOME/gclientid/`, mode `0600`; `oauth_creds`, `refresh_creds`, `reauthorize`, `logout`, path/settings helpers
+- token store and config (`gclientid.creds`, `gclientid.config`): `$XDG_CONFIG_HOME/gclientid/`, private permissions (`0600`/`0640`); `oauth_creds`, `refresh_creds`, `reauthorize`, `logout`, path/settings helpers
 
 ### Gotchas
 

@@ -14,7 +14,7 @@ Functions raise `ValueError` for unknown presets, Desktop redirect registration,
 # - order: 3
 # - title: Presets and Console OAuth setup
 
-import asyncio, base64, hashlib, json, os, secrets, webbrowser
+import asyncio, base64, hashlib, json, secrets, webbrowser
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -24,6 +24,7 @@ from fastcdp import AXNode, CDP, Page
 from fastcore.aio import wait_until
 from fastcore.basics import listify
 from fastcore.meta import delegates
+from fastcore.xtras import atomic_save
 
 __all__ = [
     'Preset', 'IDENTITY', 'GMAIL', 'GOOGLE_APPS', 'CLOUD', 'WORKSPACE_ADDON', 'WORKSPACE_ADMIN', 'COLAB', 'MAX',
@@ -123,9 +124,7 @@ async def connect_browser(
 def _write_json(path:str|Path, data:dict) -> Path:
     "Write private JSON and return its path"
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2) + '\n')
-    os.chmod(path, 0o600)
+    with atomic_save(path, 'w', private=True) as f: f.write(json.dumps(data, indent=2) + '\n')
     return path
 
 

@@ -18,6 +18,7 @@ from typing import Annotated
 
 from fastcore.basics import listify
 from fastcore.script import call_parse
+from fastcore.xtras import mkdir_private
 
 from .config import oauth_settings, output_dir, project_id
 from .creds import client_file, oauth_creds, token_file
@@ -30,7 +31,7 @@ __all__ = ['provision', 'authorize_account']
 
 def _check_output_writable(output):
     try:
-        output.mkdir(parents=True, exist_ok=True)
+        mkdir_private(output)
         with tempfile.TemporaryFile(dir=output): pass
     except OSError as e: raise PermissionError(f'Cannot write to output directory: {output}') from e
 
