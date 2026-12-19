@@ -271,7 +271,7 @@ See [DEV.md](DEV.md) for the API and remaining Cloud Console implementation deta
 pip install -e .[dev]
 ```
 
-Version lives in `gclientid/__init__.py`. Releases use:
+Publish the version specified by `project.version` in `pyproject.toml` with:
 
 ```bash
 ship-release

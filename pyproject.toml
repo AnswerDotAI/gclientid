@@ -4,7 +4,6 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gclientid"
-dynamic = ["version"]
 description = "Create personal Google OAuth clients and tokens locally"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -16,6 +15,7 @@ classifiers = [
 ]
 
 dependencies = ["fastcdp>=0.0.34", "fastcore>=2.3.24", "google-auth>=2.57.0", "httpx2>=2.12.0", "pyskills>=0.0.29"]
+version = "0.1.11"
 
 [project.scripts]
 gclientid = "gclientid.cli:main"
@@ -36,8 +36,5 @@ dev = [
 Homepage = "https://github.com/AnswerDotAI/gclientid"
 
 Documentation = "https://AnswerDotAI.github.io/gclientid/"
-[tool.setuptools.dynamic]
-version = { attr = "gclientid.__version__" }
-
 [tool.setuptools.packages.find]
 include = ["gclientid"]
