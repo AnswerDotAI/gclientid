@@ -16,6 +16,8 @@ import tempfile
 from pathlib import Path
 from typing import Annotated
 
+from fastcdp import CDP
+from fastcdp.ext import ExtCDP
 from fastcore.basics import listify
 from fastcore.script import call_parse
 from fastcore.xtras import mkdir_private
@@ -81,8 +83,9 @@ async def provision(
     accept_terms:bool=True, # Accept Google's API Services terms automatically?
     cdp_chrome:bool=False, # Use dedicated CDP Chrome instead of normal Chrome?
     authorize:bool=False, # Also authorize `account` after provisioning?
-    remote:bool=False, # Authorize through appapis copy/paste instead of the local callback?
+    remote:bool=False, # Authorize through the appapis redirect instead of the local callback?
     open_browser:bool=True, # Open the appapis authorization URL in the default browser?
+    cdp:CDP=None, # Existing CDP or ExtCDP connection; connect to local Chrome if omitted
 ) -> Path: # Path to the saved OAuth client JSON file
     """Ensure the Cloud project, its APIs and OAuth app, and one client exist, then optionally authorize an account.
 
@@ -102,7 +105,8 @@ async def provision(
     declared = MAX + Preset(scopes, apis)
     redirects = list(dict.fromkeys([*REDIRECT_URIS, *listify(redirects)]))
 
-    cdp,page = await _connect(cdp_chrome)
+    owned,use_remote = cdp is None, remote or (not desktop and isinstance(cdp, ExtCDP))
+    cdp,page = await _connect(cdp_chrome) if owned else (cdp, await cdp.new_page())
     try:
         email = owner or await console_account(page)
         project = project or cfg.get('project') or project_id(email, internal)
@@ -121,18 +125,19 @@ async def provision(
             print('Updating the Web OAuth client redirect URIs...')
             await add_redirects(page, path, redirects)
         if not owner:
-            creds = await _owner_creds(output, path, email, cdp, internal, desktop, remote, open_browser)
+            creds = await _owner_creds(output, path, email, cdp, internal, desktop, use_remote, open_browser)
             print(f'Checking {len(declared.apis)} Google APIs through Service Usage...')
             await enable_apis(creds, project, declared.apis)
         config_path = _save_settings(cfg, project=project, name=name, preset=preset, scopes=' '.join(scopes), apis=' '.join(apis),
             audience='internal' if internal else 'external', browser='cdp-chrome' if cdp_chrome else 'chrome', reauth='true')
-        if authorize and not remote:
+        if authorize and (not use_remote or not owned):
             print('Authorizing Google account...')
-            token,tpath = await _authorize_account(output, path, preset, scopes, account, cdp=cdp, internal=internal, desktop=desktop)
+            token,tpath = await _authorize_account(output, path, preset, scopes, account, cdp=cdp, remote=use_remote,
+                open_browser=open_browser, internal=internal, desktop=desktop)
     finally:
         await page.close()
-        await cdp.close()
-    if authorize and remote:
+        if owned: await cdp.close()
+    if authorize and use_remote and owned:
         print('Authorizing Google account...')
         token,tpath = await _authorize_account(output, path, preset, scopes, account, remote=True, open_browser=open_browser,
             internal=internal, desktop=desktop)
@@ -153,8 +158,9 @@ async def authorize_account(
     internal:bool=False, # Use the separately stored Internal OAuth client and token?
     desktop:bool=False, # Use the Desktop client and its token instead of the Web client?
     cdp_chrome:bool=False, # Use dedicated CDP Chrome instead of normal Chrome?
-    remote:bool=False, # Use appapis copy/paste instead of the local callback (Web clients only)?
+    remote:bool=False, # Use appapis redirect instead of the local callback (Web clients only)?
     open_browser:bool=True, # Open the appapis authorization URL in the default browser?
+    cdp:CDP=None, # Existing CDP or ExtCDP connection; connect to local Chrome if omitted
 ) -> Path: # Path to the saved authorized-user token JSON file
     "Authorize `account` with an existing OAuth client and save its refreshable token."
     output = output_dir(output)
@@ -162,11 +168,11 @@ async def authorize_account(
     cfg = oauth_settings(output, internal=internal)
     preset = preset or cfg.get('preset') or 'google-apps'
     scopes = [*(cfg.get('scopes') or []), *listify(scopes)]
-    if cfg.config_file.exists(): _save_settings(cfg, browser='cdp-chrome' if cdp_chrome else 'chrome')
+    if cfg.config_file.exists() and cdp is None: _save_settings(cfg, browser='cdp-chrome' if cdp_chrome else 'chrome')
     print(f'Authorizing Google account for {preset}...')
-    if remote:
-        token,tpath = await _authorize_account(output, path, preset, scopes, account, remote=True, open_browser=open_browser,
-            internal=internal, desktop=desktop)
+    if cdp is not None or remote:
+        token,tpath = await _authorize_account(output, path, preset, scopes, account, cdp=cdp, remote=remote,
+            open_browser=open_browser, internal=internal, desktop=desktop)
     else:
         cdp,page = await _connect(cdp_chrome)
         try: token,tpath = await _authorize_account(output, path, preset, scopes, account, cdp=cdp, internal=internal, desktop=desktop)
