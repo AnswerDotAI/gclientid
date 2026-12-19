@@ -70,7 +70,7 @@ WORKSPACE_ADMIN = Preset(_auth_scopes('admin.directory.user admin.directory.grou
     _apis('admin licensing'))
 COLAB = IDENTITY + Preset(_auth_scopes('colaboratory'), _apis('colaboratory'))
 MAX = GOOGLE_APPS + CLOUD + WORKSPACE_ADMIN + COLAB
-PRESETS = {'cloud': IDENTITY + CLOUD, 'colab': COLAB, 'gmail': GMAIL, 'workspace-addon': WORKSPACE_ADDON, 'google-apps': GOOGLE_APPS,
+PRESETS = {'identity': IDENTITY, 'cloud': IDENTITY + CLOUD, 'colab': COLAB, 'gmail': GMAIL, 'workspace-addon': WORKSPACE_ADDON, 'google-apps': GOOGLE_APPS,
     'developer': GOOGLE_APPS + CLOUD, 'workspace-admin': GOOGLE_APPS + WORKSPACE_ADMIN, 'max': MAX}
 
 
