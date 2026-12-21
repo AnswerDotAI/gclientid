@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote
 
 import httpx2
-from fastcore.basics import ifnone
+from fastcore.basics import AttrDict, ifnone
 from fastcore.xtras import atomic_save
 from google.auth import transport
 from google.auth.exceptions import RefreshError, TransportError
@@ -25,7 +25,7 @@ from pyskills.core import allow
 
 from .config import oauth_settings, output_dir
 
-__all__ = ['oauth_creds', 'refresh_creds', 'reauthorize', 'logout', 'token_has_scopes', 'token_file', 'client_file', 'token_name', 'reauth_cmd']
+__all__ = ['oauth_creds', 'refresh_creds', 'reauthorize', 'logout', 'token_has_scopes', 'token_file', 'client_file', 'token_name', 'saved_tokens', 'reauth_cmd']
 
 
 class _HttpxResponse(transport.Response):
@@ -216,6 +216,20 @@ def token_name(token_path:Path|str) -> tuple[str, bool, bool]:
         if stem.endswith(f'-{flag}'): stem,flags[flag] = stem.removesuffix(f'-{flag}'),True
     account = unquote(stem.removeprefix('oauth-token-')) if stem.startswith('oauth-token-') else ''
     return account,flags.get('internal', False),flags.get('desktop', False)
+
+
+def saved_tokens(
+    output:Path|str|None=None, # Credential directory; `$XDG_CONFIG_HOME/gclientid` if omitted
+) -> list[AttrDict]: # Stored tokens with `account`, `internal`, `desktop`, `path`, and `scopes`
+    "List stored authorized-user tokens under `output`."
+    res = []
+    for p in sorted(output_dir(output).glob('oauth-token-*.json')):
+        account,internal,desktop = token_name(p)
+        if not account or not p.is_file(): continue
+        try: scopes = list(_granted_scopes(json.loads(p.read_text())))
+        except Exception: scopes = []
+        res.append(AttrDict(account=account, internal=internal, desktop=desktop, path=p, scopes=scopes))
+    return res
 
 
 def reauth_cmd(token_path:Path|str, scopes:list[str]|tuple[str, ...]|None=None) -> str:

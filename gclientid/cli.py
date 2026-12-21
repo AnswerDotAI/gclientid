@@ -12,11 +12,13 @@ Commands raise `ValueError` for invalid flag combinations or missing email addre
 # - order: 2
 # - title: Provisioning and CLI workflows
 
-import json, tempfile
+import argparse, json, tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
+from fastcdp import CDP
+from fastcdp.ext import ExtCDP
 from fastcore.basics import listify, store_attr
 from fastcore.script import call_parse
 from fastcore.xtras import mkdir_private
@@ -31,6 +33,7 @@ __all__ = ['provision', 'authorize_account']
 
 def _csv(value): return value.replace(',', ' ').split()
 _ListArg = Annotated[list[str], dict(type=_csv, metavar='LIST')]
+_CdpArg = Annotated[CDP, dict(help=argparse.SUPPRESS)]
 
 def _check_output_writable(output):
     try:
@@ -44,17 +47,18 @@ def _check_account(account, arg='account'):
 
 
 class _Profile:
-    def __init__(self, output, internal, desktop, preset, scopes, cdp_chrome, remote, open_browser):
+    def __init__(self, output, internal, desktop, preset, scopes, cdp_chrome, remote, open_browser, cdp=None, saved_scopes=True):
         if desktop and remote: raise ValueError('Desktop clients authorize locally; --remote needs the Web client')
+        remote = remote or (not desktop and isinstance(cdp, ExtCDP))
         output = output_dir(output)
         _check_output_writable(output)
-        store_attr('output,internal,desktop,remote,open_browser')
+        store_attr('output,internal,desktop,remote,open_browser,cdp')
         self.path = client_file(internal, desktop, output)
         self.cfg = oauth_settings(output, internal=internal)
         self.cdp_chrome = cdp_chrome or self.cfg.get('browser') == 'cdp-chrome'
         self.preset = preset or self.cfg.get('preset') or 'google-apps'
         oauth_config(self.preset)
-        self.scopes = [*self.cfg.get('scopes', ''), *listify(scopes)]
+        self.scopes = [*(self.cfg.get('scopes', '') if saved_scopes else ()), *listify(scopes)]
 
     def project(self, requested, owner):
         project = requested or self.cfg.get('project') or (owner and project_id(owner, self.internal))
@@ -76,6 +80,9 @@ class _Profile:
 
     @asynccontextmanager
     async def browser(self):
+        if self.cdp is not None:
+            yield self.cdp
+            return
         print(f'Connecting to {"CDP Chrome" if self.cdp_chrome else "Chrome"}...')
         cdp = await _connect_browser(default_browser=not self.cdp_chrome)
         try: yield cdp
@@ -123,8 +130,9 @@ async def provision(
     accept_terms:bool=True, # Accept Google's API Services terms automatically?
     cdp_chrome:bool=False, # Use dedicated CDP Chrome instead of the configured browser?
     authorize:Annotated[str, dict(metavar='EMAIL')]=None, # Google account email to authorize after provisioning
-    remote:bool=False, # Authorize through appapis copy/paste instead of the local callback?
+    remote:bool=False, # Authorize through the appapis redirect instead of the local callback?
     open_browser:bool=True, # Open the appapis authorization URL in the default browser?
+    cdp:_CdpArg=None, # Existing CDP or ExtCDP connection; connect to local Chrome if omitted
 ) -> Path: # Path to the saved OAuth client JSON file
     """Set up a Google OAuth client. Add --authorize EMAIL to authorize an account now.
 
@@ -133,7 +141,7 @@ async def provision(
     if owner: _check_account(owner, '--owner')
     if internal and not owner: raise ValueError('--internal requires an --owner with cloud-platform access')
     if authorize is not None: _check_account(authorize, '--authorize')
-    profile = _Profile(Output, internal, desktop, preset, scopes, cdp_chrome, remote, open_browser)
+    profile = _Profile(Output, internal, desktop, preset, scopes, cdp_chrome, remote, open_browser, cdp=cdp)
     name = Name or profile.cfg.get('name') or 'gclientids'
     project = profile.project(Project, owner)
     extra = Preset(profile.scopes, [*profile.cfg.get('apis', ''), *listify(apis)])
@@ -159,8 +167,8 @@ async def provision(
         print(f'Project: {project}')
         print(f'Client: {profile.path}')
         print(f'Config: {config_path}')
-        if authorize and not remote: await profile.authorize(authorize, cdp)
-    if authorize and remote: await profile.authorize(authorize)
+        if authorize and (not profile.remote or profile.cdp is not None): await profile.authorize(authorize, cdp)
+    if authorize and profile.remote and profile.cdp is None: await profile.authorize(authorize)
     return profile.path
 
 
@@ -172,13 +180,15 @@ async def authorize_account(
     internal:bool=False, # Use the separately stored Internal OAuth client and token?
     desktop:bool=False, # Use the Desktop client and its token instead of the Web client?
     cdp_chrome:bool=False, # Use dedicated CDP Chrome instead of the configured browser?
-    remote:bool=False, # Use appapis copy/paste instead of the local callback (Web clients only)?
+    remote:bool=False, # Use appapis redirect instead of the local callback (Web clients only)?
     open_browser:bool=True, # Open the appapis authorization URL in the default browser?
+    cdp:_CdpArg=None, # Existing CDP or ExtCDP connection; connect to local Chrome if omitted
+    saved_scopes:bool=True, # Merge extra `scopes` saved in `config.ini`?
 ) -> Path: # Path to the saved authorized-user token JSON file
     "Authorize `account` with an existing OAuth client and save its refreshable token."
     _check_account(account)
-    profile = _Profile(Output, internal, desktop, preset, scopes, cdp_chrome, remote, open_browser)
-    if remote: return await profile.authorize(account)
+    profile = _Profile(Output, internal, desktop, preset, scopes, cdp_chrome, remote, open_browser, cdp=cdp, saved_scopes=saved_scopes)
+    if cdp is not None or profile.remote: return await profile.authorize(account, cdp)
     async with profile.browser() as cdp: return await profile.authorize(account, cdp)
 
 

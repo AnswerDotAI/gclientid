@@ -18,8 +18,8 @@ def test_project_id():
 
 def test_profile(tmp_path):
     output = tmp_path/'new'
-    def load(scope, preset=None, cdp=False):
-        return _Profile(output, internal=True, desktop=True, preset=preset, scopes=[scope], cdp_chrome=cdp, remote=False, open_browser=True)
+    def load(scope, preset=None, cdp=False, **kw):
+        return _Profile(output, internal=True, desktop=True, preset=preset, scopes=[scope], cdp_chrome=cdp, remote=False, open_browser=True, **kw)
     profile = load('a', 'gmail', True)
     assert output.is_dir() and not any(output.iterdir())
     assert profile.cfg.config_file == output/'config-internal.ini'
@@ -28,6 +28,7 @@ def test_profile(tmp_path):
     profile.save(scopes='b c')
     loaded = load('d', 'colab')
     assert loaded.preset == 'colab' and loaded.cdp_chrome and loaded.scopes == ['b', 'c', 'd']
+    assert load('d', saved_scopes=False).scopes == ['d']
     (output/'oauth-client-internal.json').write_text('{"web":{"project_id":"alpha"}}')
     assert loaded.project('alpha', None) == 'alpha'
     with pytest.raises(ValueError, match='--output'): loaded.project('beta', None)
