@@ -1,5 +1,12 @@
 <!-- do not remove -->
 
+## 0.1.11
+
+### Bug Fixes
+
+- Validate authorization callbacks and retain scopes ([#25](https://github.com/AnswerDotAI/gclientid/pull/25)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.10
 
 ### New Features
