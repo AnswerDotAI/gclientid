@@ -3,7 +3,7 @@ from google.auth.exceptions import RefreshError, TransportError
 from google.oauth2.credentials import Credentials
 
 from gclientid.config import config_dir, oauth_settings
-from gclientid.creds import oauth_creds, client_file, reauth_cmd, token_file, token_name, _HttpxRequest, _reauth_default, _refresh_error
+from gclientid.creds import oauth_creds, client_file, reauth_cmd, saved_tokens, token_file, token_name, _HttpxRequest, _reauth_default, _refresh_error
 
 
 def test_paths(tmp_path):
@@ -56,3 +56,17 @@ def test_httpx_request():
     assert creds.token == 'fresh' and creds.valid
     ce = httpx2.Client(transport=httpx2.MockTransport(lambda req: (_ for _ in ()).throw(httpx2.ConnectError('down'))))
     with pytest.raises(TransportError): _HttpxRequest(ce)('https://oauth2.googleapis.com/token')
+
+
+def test_saved_tokens(tmp_path):
+    assert saved_tokens(tmp_path/'missing') == []
+    p1 = token_file('J@Answer.AI', internal=True, output=tmp_path)
+    p1.write_text('{"scopes": ["s1", "s2"]}')
+    p2 = token_file('a+b@example.com', desktop=True, output=tmp_path)
+    p2.write_text('{bad json')
+    (tmp_path/'oauth-token-dir.json').mkdir()
+    (tmp_path/'oauth-client.json').write_text('{}')
+    res = saved_tokens(tmp_path)
+    assert [(t.account, t.internal, t.desktop, t.path, t.scopes) for t in res] == [
+        ('a+b@example.com', False, True, p2, []),
+        ('j@answer.ai', True, False, p1, ['s1', 's2'])]

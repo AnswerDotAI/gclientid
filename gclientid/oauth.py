@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx2
 from fastcdp import AXNode, CDP, Page
+from fastcdp.ext import ExtCDP
 from fastcore.aio import wait_until
 from fastcore.basics import listify
 from fastcore.meta import delegates
@@ -69,7 +70,7 @@ WORKSPACE_ADMIN = Preset(_auth_scopes('admin.directory.user admin.directory.grou
     _apis('admin licensing'))
 COLAB = IDENTITY + Preset(_auth_scopes('colaboratory'), _apis('colaboratory'))
 MAX = GOOGLE_APPS + CLOUD + WORKSPACE_ADMIN + COLAB
-PRESETS = {'cloud': IDENTITY + CLOUD, 'colab': COLAB, 'gmail': GMAIL, 'workspace-addon': WORKSPACE_ADDON, 'google-apps': GOOGLE_APPS,
+PRESETS = {'identity': IDENTITY, 'cloud': IDENTITY + CLOUD, 'colab': COLAB, 'gmail': GMAIL, 'workspace-addon': WORKSPACE_ADDON, 'google-apps': GOOGLE_APPS,
     'developer': GOOGLE_APPS + CLOUD, 'workspace-admin': GOOGLE_APPS + WORKSPACE_ADMIN, 'max': MAX}
 
 
@@ -374,12 +375,13 @@ async def _start_callback(port):
     return server,server.sockets[0].getsockname()[1],callback
 
 
-async def _oauth_stage(page, labels, timeout):
-    "Wait for one OAuth screen or the loopback redirect."
+async def _oauth_stage(page, labels, timeout, redirect_host='127.0.0.1'):
+    "Wait for one OAuth screen or the OAuth redirect."
     errors = ['Access blocked:', 'Something went wrong']
-    expr = f'''location.hostname === '127.0.0.1' || {json.dumps([*labels, *errors])}.some(x => document.body?.innerText?.includes(x))'''
+    at_redirect = f'location.hostname === {json.dumps(redirect_host)}'
+    expr = f'{at_redirect} || {json.dumps([*labels, *errors])}.some(x => document.body?.innerText?.includes(x))'
     await wait_google(page, expr, timeout=timeout)
-    if await page.eval("location.hostname === '127.0.0.1'"): return
+    if await page.eval(at_redirect): return
     tree = await page.ax_tree()
     heading = tree.find('heading', re.compile('|'.join(errors)))
     if heading:
@@ -388,34 +390,34 @@ async def _oauth_stage(page, labels, timeout):
     return tree
 
 
-async def _advance(page, target, labels, timeout):
+async def _advance(page, target, labels, timeout, redirect_host='127.0.0.1'):
     "Click `target`, wait for the URL to change, then wait for the next OAuth stage."
     prev = await page.eval('location.href')
     await page.dom_click(target)
     await wait_google(page, f'location.href !== {json.dumps(prev)}', timeout=timeout)
-    return await _oauth_stage(page, labels, timeout)
+    return await _oauth_stage(page, labels, timeout, redirect_host)
 
 
-async def _drive_oauth(page, account, timeout):
+async def _drive_oauth(page, account, timeout, redirect_host='127.0.0.1'):
     "Advance each known Google OAuth screen at most once."
     labels = ['Choose an account', 'Advanced', 'Select all', 'Continue', 'Allow']
-    tree = await _oauth_stage(page, labels, timeout)
+    tree = await _oauth_stage(page, labels, timeout, redirect_host)
     if tree and tree.find('heading', 'Choose an account'):
         accounts = tree.find_all('link', within='main', pred=lambda n: 'Use another account' not in n.name)
         matches = accounts if account is None else [n for n in accounts if account.casefold() in n.name.casefold()]
         if len(matches) != 1: raise ValueError(f'Choose one Google account with account=: {", ".join(n.name for n in accounts)}')
-        tree = await _advance(page, matches[0], labels[1:], timeout)
+        tree = await _advance(page, matches[0], labels[1:], timeout, redirect_host)
     if tree and (advanced := tree.find('link', 'Advanced') or tree.find('button', 'Advanced')):
         await page.dom_click(advanced)
         unsafe = re.compile('unsafe')
         tree = await wait_ax(page, 'link', unsafe, timeout=timeout)
-        tree = await _advance(page, tree.find('link', unsafe), labels[2:], timeout)
+        tree = await _advance(page, tree.find('link', unsafe), labels[2:], timeout, redirect_host)
     if tree and not tree.find('checkbox', 'Select all') and (continue_ := tree.find('button', 'Continue')):
-        tree = await _advance(page, continue_, labels[2:], timeout)
+        tree = await _advance(page, continue_, labels[2:], timeout, redirect_host)
     if tree and (select_all := tree.find('checkbox', 'Select all')):
         await page.dom_click(select_all)
         tree = await page.ax_tree()
-    if tree and (continue_ := tree.find('button', 'Continue')): tree = await _advance(page, continue_, ['Allow'], timeout)
+    if tree and (continue_ := tree.find('button', 'Continue')): tree = await _advance(page, continue_, ['Allow'], timeout, redirect_host)
     if tree and (allow := tree.find('button', 'Allow')): await page.dom_click(allow)
 
 
@@ -448,26 +450,29 @@ async def _watch_managed_profile_notices(cdp, return_target, timeout):
         except (RuntimeError, TimeoutError): pass
 
 
-async def _open_cdp(cdp, auth_url, account, timeout):
-    "Open an authorization URL in CDP Chrome and wait for its loopback redirect."
-    page = await cdp.new_page()
-    await cdp.target.activateTarget(targetId=page.t)
-    watcher = asyncio.create_task(_watch_managed_profile_notices(cdp, page.t, timeout))
-
-    async def drive():
-        await page.goto(auth_url, wait=None)
-        await _drive_oauth(page, account, timeout)
-        await wait_google(page, "location.hostname === '127.0.0.1'", timeout=timeout)
-
-    flow = asyncio.create_task(drive())
+async def _open_cdp(cdp, auth_url, account, timeout, redirect_host='127.0.0.1'):
+    "Open an authorization URL in CDP Chrome and return the redirect query string."
+    is_ext = isinstance(cdp, ExtCDP)
+    page = await (cdp.new_page(active=True) if is_ext else cdp.new_page())
+    tasks = ()
     try:
-        done,_ = await asyncio.wait((flow, watcher), return_when=asyncio.FIRST_COMPLETED)
-        if watcher in done: await watcher
-        await flow
+        if not is_ext: await cdp.target.activateTarget(targetId=page.t)
+        watcher = None if is_ext else asyncio.create_task(_watch_managed_profile_notices(cdp, page.t, timeout))
+
+        async def drive():
+            await page.goto(auth_url, wait=None)
+            await _drive_oauth(page, account, timeout, redirect_host)
+            await wait_google(page, f'location.hostname === {json.dumps(redirect_host)}', timeout=timeout)
+            return await page.eval('location.search')
+
+        flow = asyncio.create_task(drive())
+        tasks = (flow, watcher) if watcher else (flow,)
+        done,_ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        if watcher and watcher in done: await watcher
+        return await flow
     finally:
-        flow.cancel()
-        watcher.cancel()
-        await asyncio.gather(flow, watcher, return_exceptions=True)
+        for task in tasks: task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         await page.close()
 
 
@@ -520,8 +525,8 @@ async def authorize_google(
     preset:str='google-apps', # Scope preset
     scopes=None, # Additional OAuth scopes
     account:str=None, # Google account email hint and verification
-    cdp:CDP=None, # Existing CDP connection; the default browser if omitted
-    remote:bool=False, # Use appapis copy/paste instead of a local callback (Web clients only)?
+    cdp:CDP=None, # Existing CDP or ExtCDP connection; the default browser if omitted
+    remote:bool=False, # Use appapis redirect instead of a local callback (Web clients only; automated when `cdp` is given)?
     open_browser:bool=True, # Open the appapis authorization URL in the default browser?
 ) -> dict:
     "Authorize Google APIs and save refreshable token JSON"
@@ -529,17 +534,20 @@ async def authorize_google(
     token_path = Path(token_path)
     previous = json.loads(token_path.read_text()) if token_path.exists() else {}
     scopes = oauth_config(preset, scopes).scopes
+    if not remote and not desktop and isinstance(cdp, ExtCDP): remote = True
     if remote and desktop: raise ValueError('Desktop clients cannot use the appapis remote redirect; authorize locally')
     account = account or previous.get('account')
     refresh = await _reusable_refresh(previous, client, scopes, account)
+    timeout = 600
     if remote:
         url,verifier,state,redirect = _auth_request(client, scopes, account, REMOTE_REDIRECT_URI, not refresh)
-        print(f'Open this URL in a browser:\n\n{url}\n')
-        if open_browser: webbrowser.open(url)
-        payload = input('Paste the result from oauth.appapis.org: ')
+        if cdp: payload = await _open_cdp(cdp, url, account, timeout, urlparse(REMOTE_REDIRECT_URI).hostname)
+        else:
+            print(f'Open this URL in a browser:\n\n{url}\n')
+            if open_browser: webbrowser.open(url)
+            payload = input('Paste the result from oauth.appapis.org: ')
     else:
         server,port,callback = await _start_callback(0 if desktop else LOCAL_PORT)
-        timeout = 600
         async with server, asyncio.timeout(timeout):
             url,verifier,state,redirect = _auth_request(client, scopes, account, f'http://127.0.0.1:{port}/', not refresh, desktop)
             if cdp: await _open_cdp(cdp, url, account, timeout)

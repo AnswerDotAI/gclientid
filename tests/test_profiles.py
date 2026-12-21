@@ -11,7 +11,8 @@ def test_project_id():
 
 def test_profile(tmp_path):
     output = tmp_path/'new'
-    def load(scope): return _Profile(output, internal=True, desktop=True, preset=None, scopes=[scope], cdp_chrome=True, remote=False, open_browser=True)
+    def load(scope, **kw):
+        return _Profile(output, internal=True, desktop=True, preset=None, scopes=[scope], cdp_chrome=True, remote=False, open_browser=True, **kw)
     profile = load('a')
     assert output.is_dir() and not any(output.iterdir())
     assert profile.cfg.config_file == output/'config-internal.ini'
@@ -20,6 +21,7 @@ def test_profile(tmp_path):
     profile.save(scopes='b c', preset='gmail')
     loaded = load('d')
     assert loaded.preset == 'gmail' and loaded.scopes == ['b', 'c', 'd']
+    assert load('d', saved_scopes=False).scopes == ['d']
 
 
 def test_provision_validates_email_before_setup():
