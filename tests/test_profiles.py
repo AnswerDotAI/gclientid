@@ -1,5 +1,6 @@
-from gclientid.cli import _check_output_writable
-from gclientid.config import oauth_settings, project_id
+import asyncio, pytest
+from gclientid.cli import _Profile, provision
+from gclientid.config import project_id
 
 
 def test_project_id():
@@ -8,8 +9,18 @@ def test_project_id():
     assert project_id('j@answer.ai', internal=True) == pid + '-internal'
 
 
-def test_output_writable(tmp_path):
+def test_profile(tmp_path):
     output = tmp_path/'new'
-    _check_output_writable(output)
+    def load(scope): return _Profile(output, internal=True, desktop=True, preset=None, scopes=[scope], cdp_chrome=True, remote=False, open_browser=True)
+    profile = load('a')
     assert output.is_dir() and not any(output.iterdir())
-    assert oauth_settings(tmp_path, internal=True).config_file == tmp_path/'config-internal.ini'
+    assert profile.cfg.config_file == output/'config-internal.ini'
+    assert profile.path == output/'oauth-client-internal-desktop.json'
+    assert profile.preset == 'google-apps' and profile.scopes == ['a']
+    profile.save(scopes='b c', preset='gmail')
+    loaded = load('d')
+    assert loaded.preset == 'gmail' and loaded.scopes == ['b', 'c', 'd']
+
+
+def test_provision_requires_account_before_setup():
+    with pytest.raises(ValueError, match='--account'): asyncio.run(provision(authorize=True, output=__file__))

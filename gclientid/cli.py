@@ -13,10 +13,11 @@ Commands raise `ValueError` for invalid flag combinations or missing email addre
 # - title: Provisioning and CLI workflows
 
 import tempfile
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
-from fastcore.basics import listify
+from fastcore.basics import listify, store_attr
 from fastcore.script import call_parse
 from fastcore.xtras import mkdir_private
 
@@ -36,34 +37,59 @@ def _check_output_writable(output):
     except OSError as e: raise PermissionError(f'Cannot write to output directory: {output}') from e
 
 
-def _save_settings(cfg, **settings):
-    for k,v in settings.items(): cfg[k] = v
-    cfg.save()
-    return cfg.config_file
-
-
-async def _authorize_account(output, path, preset, scopes, account, cdp=None, remote=False, open_browser=True, internal=False, desktop=False):
+def _check_account(account):
     if not account or '@' not in account: raise ValueError('--account must be a Google account email')
-    _check_output_writable(output)
-    target = token_file(account, internal, desktop, output)
-    token = await authorize_google(path, target, preset=preset, scopes=scopes, account=account, cdp=cdp, remote=remote, open_browser=open_browser)
-    return token,target
 
 
-async def _connect(cdp_chrome):
-    print(f'Connecting to {"CDP Chrome" if cdp_chrome else "Chrome"}...')
-    return await connect_browser(default_browser=not cdp_chrome)
+class _Profile:
+    def __init__(self, output, internal, desktop, preset, scopes, cdp_chrome, remote, open_browser):
+        if desktop and remote: raise ValueError('Desktop clients authorize locally; --remote needs the Web client')
+        output = output_dir(output)
+        _check_output_writable(output)
+        store_attr('output,internal,desktop,cdp_chrome,remote,open_browser')
+        self.path = client_file(internal, desktop, output)
+        self.cfg = oauth_settings(output, internal=internal)
+        self.preset = preset or self.cfg.get('preset') or 'google-apps'
+        self.scopes = [*self.cfg.get('scopes', ''), *listify(scopes)]
 
+    def save(self, **settings):
+        self.cfg['browser'] = 'cdp-chrome' if self.cdp_chrome else 'chrome'
+        for k,v in settings.items(): self.cfg[k] = v
+        self.cfg.save()
+        return self.cfg.config_file
 
-async def _owner_creds(output, path, account, cdp, internal=False, desktop=False, remote=False, open_browser=True):
-    "Reuse the owner's Cloud token, or authorize it through the newly configured client"
-    target = token_file(account, internal, desktop, output)
-    try: return await oauth_creds(target, scopes=CLOUD.scopes, reauth=False)
-    except ValueError: pass
-    print(f'Authorizing {account} for Google Cloud setup...')
-    await _authorize_account(output, path, 'cloud', [], account, cdp=cdp, remote=remote, open_browser=open_browser,
-        internal=internal, desktop=desktop)
-    return await oauth_creds(target, scopes=CLOUD.scopes, reauth=False)
+    @asynccontextmanager
+    async def console(self):
+        print(f'Connecting to {"CDP Chrome" if self.cdp_chrome else "Chrome"}...')
+        cdp,page = await connect_browser(default_browser=not self.cdp_chrome)
+        try: yield cdp,page
+        finally:
+            try: await page.close()
+            finally: await cdp.close()
+
+    async def ensure_client(self, page, project, name, redirects):
+        uris = list(dict.fromkeys([*REDIRECT_URIS, *listify(redirects)]))
+        if not self.path.exists():
+            print(f'Creating the {"Desktop" if self.desktop else "Web"} OAuth client...')
+            await create_client(page, project, self.path, name=name, desktop=self.desktop, redirects=uris)
+        elif not self.desktop:
+            print('Updating the Web OAuth client redirect URIs...')
+            await add_redirects(page, self.path, uris)
+
+    def token_path(self, account): return token_file(account, self.internal, self.desktop, self.output)
+
+    async def authorize(self, account, cdp=None):
+        target = self.token_path(account)
+        token = await authorize_google(self.path, target, self.preset, self.scopes, account, cdp, self.remote, self.open_browser)
+        return token,target
+
+    async def owner_creds(self, account, cdp):
+        target = self.token_path(account)
+        try: return await oauth_creds(target, scopes=CLOUD.scopes, reauth=False)
+        except ValueError: pass
+        print(f'Authorizing {account} for Google Cloud setup...')
+        await authorize_google(self.path, target, 'cloud', [], account, cdp, self.remote, self.open_browser)
+        return await oauth_creds(target, scopes=CLOUD.scopes, reauth=False)
 
 
 async def provision(
@@ -91,21 +117,14 @@ async def provision(
     if account and not authorize: raise ValueError('--account requires --authorize')
     if owner and '@' not in owner: raise ValueError('--owner must be a Google account email')
     if internal and not owner: raise ValueError('--internal requires an --owner with cloud-platform access')
-    if desktop and remote: raise ValueError('Desktop clients authorize locally; --remote needs the Web client')
-    output = output_dir(output)
-    _check_output_writable(output)
-    cfg = oauth_settings(output, create=True, internal=internal)
-    path = client_file(internal, desktop, output)
-    preset = preset or cfg.get('preset') or 'google-apps'
-    scopes = list(dict.fromkeys([*(cfg.get('scopes') or []), *listify(scopes)]))
-    apis = list(dict.fromkeys([*(cfg.get('apis') or []), *listify(apis)]))
-    declared = MAX + Preset(scopes, apis)
-    redirects = list(dict.fromkeys([*REDIRECT_URIS, *listify(redirects)]))
-
-    cdp,page = await _connect(cdp_chrome)
-    try:
+    if authorize: _check_account(account)
+    profile = _Profile(output, internal, desktop, preset, scopes, cdp_chrome, remote, open_browser)
+    extra = Preset(profile.scopes, [*profile.cfg.get('apis', ''), *listify(apis)])
+    declared = MAX + extra
+    path = profile.path
+    async with profile.console() as (cdp,page):
         email = owner or await console_account(page)
-        project = project or cfg.get('project') or project_id(email, internal)
+        project = project or profile.cfg.get('project') or project_id(email, internal)
         if owner:
             print(f'Ensuring Google Cloud project {project} through Resource Manager...')
             await provision_project(owner, project, name=name, domain=owner.rsplit('@', 1)[1] if internal else None, apis=declared.apis)
@@ -114,28 +133,16 @@ async def provision(
             await ensure_project_ui(page, project, name=name)
         print('Configuring the OAuth app...')
         await configure_app(page, project, name, declared.scopes, internal, email, accept_terms)
-        if not path.exists():
-            print(f'Creating the {"Desktop" if desktop else "Web"} OAuth client...')
-            await create_client(page, project, path, name=name, desktop=desktop, redirects=redirects)
-        elif not desktop:
-            print('Updating the Web OAuth client redirect URIs...')
-            await add_redirects(page, path, redirects)
+        await profile.ensure_client(page, project, name, redirects)
         if not owner:
-            creds = await _owner_creds(output, path, email, cdp, internal, desktop, remote, open_browser)
+            creds = await profile.owner_creds(email, cdp)
             print(f'Checking {len(declared.apis)} Google APIs through Service Usage...')
             await enable_apis(creds, project, declared.apis)
-        config_path = _save_settings(cfg, project=project, name=name, preset=preset, scopes=' '.join(scopes), apis=' '.join(apis),
-            audience='internal' if internal else 'external', browser='cdp-chrome' if cdp_chrome else 'chrome', reauth='true')
-        if authorize and not remote:
-            print('Authorizing Google account...')
-            token,tpath = await _authorize_account(output, path, preset, scopes, account, cdp=cdp, internal=internal, desktop=desktop)
-    finally:
-        await page.close()
-        await cdp.close()
-    if authorize and remote:
-        print('Authorizing Google account...')
-        token,tpath = await _authorize_account(output, path, preset, scopes, account, remote=True, open_browser=open_browser,
-            internal=internal, desktop=desktop)
+        config_path = profile.save(project=project, name=name, preset=profile.preset, scopes=' '.join(extra.scopes),
+            apis=' '.join(extra.apis), audience='internal' if internal else 'external', reauth='true')
+        if authorize: print('Authorizing Google account...')
+        if authorize and not remote: token,tpath = await profile.authorize(account, cdp)
+    if authorize and remote: token,tpath = await profile.authorize(account)
     print(f'Project: {project}')
     print(f'Client: {path}')
     print(f'Config: {config_path}')
@@ -157,22 +164,13 @@ async def authorize_account(
     open_browser:bool=True, # Open the appapis authorization URL in the default browser?
 ) -> Path: # Path to the saved authorized-user token JSON file
     "Authorize `account` with an existing OAuth client and save its refreshable token."
-    output = output_dir(output)
-    path = client_file(internal, desktop, output)
-    cfg = oauth_settings(output, internal=internal)
-    preset = preset or cfg.get('preset') or 'google-apps'
-    scopes = [*(cfg.get('scopes') or []), *listify(scopes)]
-    if cfg.config_file.exists(): _save_settings(cfg, browser='cdp-chrome' if cdp_chrome else 'chrome')
-    print(f'Authorizing Google account for {preset}...')
-    if remote:
-        token,tpath = await _authorize_account(output, path, preset, scopes, account, remote=True, open_browser=open_browser,
-            internal=internal, desktop=desktop)
+    _check_account(account)
+    profile = _Profile(output, internal, desktop, preset, scopes, cdp_chrome, remote, open_browser)
+    if profile.cfg.config_file.exists(): profile.save()
+    print(f'Authorizing Google account for {profile.preset}...')
+    if remote: token,tpath = await profile.authorize(account)
     else:
-        cdp,page = await _connect(cdp_chrome)
-        try: token,tpath = await _authorize_account(output, path, preset, scopes, account, cdp=cdp, internal=internal, desktop=desktop)
-        finally:
-            await page.close()
-            await cdp.close()
+        async with profile.console() as (cdp,_): token,tpath = await profile.authorize(account, cdp)
     print(f'Account: {token["account"]}')
     print(f'Token: {tpath}')
     return tpath
