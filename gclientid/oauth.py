@@ -14,7 +14,7 @@ Functions raise `ValueError` for unknown presets, Desktop redirect registration,
 # - order: 3
 # - title: Presets and Console OAuth setup
 
-import asyncio, base64, hashlib, json, secrets, webbrowser
+import asyncio, base64, hashlib, json, re, secrets, webbrowser
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -175,7 +175,7 @@ async def wait_google(page:Page, expr:str, timeout:int=10):
 async def wait_ax(
     page:Page, # Google Cloud Console or Google account page
     role:str=None, # Accessibility role to match
-    name:str=None, # Accessible name substring (or exact match with `exact=True`)
+    name:str|re.Pattern=None, # Exact accessible name or compiled regex
     timeout:int=10, # Seconds to wait before raising `TimeoutError`
     **kwargs
 ) -> AXNode:
@@ -198,8 +198,9 @@ def console_form(tree:AXNode):
 async def console_account(page:Page, timeout:int=10) -> str:
     "Return the email of the Google account signed into the Cloud Console."
     await page.goto('https://console.cloud.google.com/welcome', timeout=timeout)
-    tree = await wait_ax(page, 'button', 'Account:', timeout=timeout)
-    return tree.find('button', 'Account:').name.rsplit('(', 1)[1].rstrip(')')
+    account = re.compile('Account:')
+    tree = await wait_ax(page, 'button', account, timeout=timeout)
+    return tree.find('button', account).name.rsplit('(', 1)[1].rstrip(')')
 
 
 async def configure_app(
@@ -248,7 +249,7 @@ async def add_redirect_fields(
 def _created_client(tree):
     "The completion dialog of a created client, with the id and secret it shows"
     dialog = tree.find('dialog', 'OAuth client created')
-    values = [n.name.removeprefix('Copy to clipboard: ') for n in dialog.find_all('button', 'Copy to clipboard:')]
+    values = [n.name.removeprefix('Copy to clipboard: ') for n in dialog.find_all('button', re.compile('Copy to clipboard:'))]
     client_id = next((v for v in values if v.endswith('.apps.googleusercontent.com')), None)
     client_secret = next((v for v in values if v != client_id), None)
     if not client_id or not client_secret: raise RuntimeError('Google did not expose the new client credentials')
@@ -380,9 +381,9 @@ async def _oauth_stage(page, labels, timeout):
     await wait_google(page, expr, timeout=timeout)
     if await page.eval("location.hostname === '127.0.0.1'"): return
     tree = await page.ax_tree()
-    heading = tree.find('heading', errors[0]) or tree.find('heading', errors[1])
+    heading = tree.find('heading', re.compile('|'.join(errors)))
     if heading:
-        detail = tree.find(name='Error 400:') or tree.find(name='Error 403:')
+        detail = tree.find(name=re.compile(r'Error 40[03]:'))
         raise RuntimeError(': '.join(x.name for x in (heading, detail) if x))
     return tree
 
@@ -406,8 +407,9 @@ async def _drive_oauth(page, account, timeout):
         tree = await _advance(page, matches[0], labels[1:], timeout)
     if tree and (advanced := tree.find('link', 'Advanced') or tree.find('button', 'Advanced')):
         await page.dom_click(advanced)
-        tree = await wait_ax(page, 'link', 'unsafe', timeout=timeout)
-        tree = await _advance(page, tree.find('link', 'unsafe'), labels[2:], timeout)
+        unsafe = re.compile('unsafe')
+        tree = await wait_ax(page, 'link', unsafe, timeout=timeout)
+        tree = await _advance(page, tree.find('link', unsafe), labels[2:], timeout)
     if tree and not tree.find('checkbox', 'Select all') and (continue_ := tree.find('button', 'Continue')):
         tree = await _advance(page, continue_, labels[2:], timeout)
     if tree and (select_all := tree.find('checkbox', 'Select all')):
@@ -420,7 +422,7 @@ async def _drive_oauth(page, account, timeout):
 async def _dismiss_managed_profile_notice(cdp, target_id, return_target, timeout):
     "Dismiss Chrome's offer to turn a Workspace web login into a managed browser profile."
     notice = await cdp.attach_page(target_id)
-    tree = await notice.wait_for_ax('button', 'Use Chrome without an account', timeout=timeout)
+    tree = await notice.ax().wait('button', 'Use Chrome without an account', timeout=timeout)
     await notice.dom_click(tree.find('button', 'Use Chrome without an account'))
     await cdp.target.activateTarget(targetId=return_target)
 
@@ -574,7 +576,7 @@ async def setup_auth(
     if not start: return
 
     await page.click(start)
-    tree = await wait_ax(page, 'heading', 'App Information', timeout=timeout)
+    tree = await wait_ax(page, 'heading', re.compile('App Information'), timeout=timeout)
     await page.fill_text(tree.find('textbox', 'App name'), name)
     tree = await wait_ax(page, 'combobox', 'User support email', pred=lambda n: not n.props.get('disabled'), timeout=timeout)
     await page.click(tree.find('combobox', 'User support email'))
@@ -599,7 +601,7 @@ async def setup_auth(
 
     tree = await wait_ax(page, 'heading', 'Finish, step 4 of 4, in progress', timeout=timeout)
     if accept_terms:
-        await page.click(console_form(tree).find('checkbox', 'I agree'))
+        await page.click(console_form(tree).find('checkbox', re.compile('I agree')))
         tree = await page.ax_tree()
         await page.click(console_form(tree).find('button', 'Continue'))
         tree = await wait_ax(page, 'button', 'Create', timeout=timeout)
@@ -607,9 +609,11 @@ async def setup_auth(
     await wait_ax(page, 'heading', 'OAuth Overview', timeout=terms_timeout)
 
 
+_domain = re.compile('Authorized domain')
+
 def domain_values(tree:AXNode) -> list[str]:
     "Return the authorized-domain values shown on the Branding page."
-    return [n.value for n in console_form(tree).find_all('textbox', 'Authorized domain') if n.value]
+    return [n.value for n in console_form(tree).find_all('textbox', _domain) if n.value]
 
 
 async def set_branding(page:Page, project_id:str, timeout:int=10) -> bool:
@@ -624,8 +628,8 @@ async def set_branding(page:Page, project_id:str, timeout:int=10) -> bool:
         changed = True
     if DOMAIN not in domain_values(tree):
         await page.click(tree.find('button', 'Add domain'))
-        tree = await wait_ax(page, 'textbox', 'Authorized domain', pred=lambda n: not n.value, timeout=timeout)
-        await page.fill_text(console_form(tree).find_all('textbox', 'Authorized domain')[-1], DOMAIN)
+        tree = await wait_ax(page, 'textbox', _domain, pred=lambda n: not n.value, timeout=timeout)
+        await page.fill_text(console_form(tree).find_all('textbox', _domain)[-1], DOMAIN)
         changed = True
     if not changed: return False
     tree = await page.ax_tree()
@@ -649,7 +653,7 @@ async def set_scopes(
     while True:
         names = {n.name for n in tree.find_all('gridcell', within='main')}
         current.update(n.replace(' ', '').replace('.../auth/', AUTH_SCOPE) for n in names)
-        next_page = tree.find('button', 'Next ', within='main', pred=lambda n: not n.props.get('disabled'))
+        next_page = tree.find('button', re.compile('Next '), within='main', pred=lambda n: not n.props.get('disabled'))
         if not next_page: break
         await page.click(next_page)
         tree = await wait_ax(page, 'gridcell', pred=lambda n: n.name not in names, timeout=timeout)

@@ -22,5 +22,5 @@ def test_profile(tmp_path):
     assert loaded.preset == 'gmail' and loaded.scopes == ['b', 'c', 'd']
 
 
-def test_provision_requires_account_before_setup():
-    with pytest.raises(ValueError, match='--account'): asyncio.run(provision(authorize=True, output=__file__))
+def test_provision_validates_email_before_setup():
+    with pytest.raises(ValueError, match='--authorize'): asyncio.run(provision(authorize='not-an-email', output=__file__))

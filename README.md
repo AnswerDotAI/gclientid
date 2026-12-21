@@ -114,7 +114,7 @@ The URL is printed and opened in the default browser. Click **Copy** on the appa
 To provision and immediately authorize in one invocation:
 
 ```bash
-gclientid --authorize --account me@example.com
+gclientid --authorize me@example.com
 ```
 
 The same Chrome connection handles setup and authorization. Add `--cdp-chrome` for the dedicated profile or `--remote` to close the setup browser and use appapis copy/paste for authorization.
@@ -213,13 +213,13 @@ Google may still require a passkey or Touch ID for a broad grant even when the a
 
 ## Python API
 
-`provision` and `authorize_account` are the two commands as functions, with the same options:
+Use `provision` to set up the client and authorize an account in one session. It returns the client JSON path. Call `authorize_account` to authorize another account with that client and get its token path:
 
 ```python
 from gclientid import authorize_account, provision
 
-await provision(desktop=True, cdp_chrome=True)
-token_path = await authorize_account('me@example.com', desktop=True, cdp_chrome=True)
+client_path = await provision(authorize='me@example.com', desktop=True, cdp_chrome=True)
+token_path = await authorize_account('other@example.com', desktop=True, cdp_chrome=True)
 ```
 
 Each Console step is its own function taking a signed-in page: `console_account`, `ensure_project_ui`, `configure_app`, `create_client`, and `add_redirects`. For finer control, call `setup_auth`, `set_branding`, `set_scopes`, and `publish_app` separately instead of `configure_app`. `set_branding` returns whether it changed anything. `set_scopes` adds missing scopes and returns the added list. `publish_app` is for External apps. See `doc(gclientid.skill)` for the semi-interactive workflow and credential-file handoff.
