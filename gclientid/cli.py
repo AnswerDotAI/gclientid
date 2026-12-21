@@ -1,10 +1,10 @@
 """High-level provisioning and account-authorization workflows behind `gclientid` and `gclientid-auth`.
 
-`provision` and `authorize_account` expose the `gclientid` and `gclientid-auth` CLI commands directly as async Python functions.
+Pass an email to `provision` to set up the client and authorize an account in one session. Use `authorize_account` for another account on the same client.
 
 ```python
-await provision(desktop=True, cdp_chrome=True)
-token_path = await authorize_account('me@example.com', desktop=True, cdp_chrome=True)
+client_path = await provision(authorize='me@example.com', desktop=True, cdp_chrome=True)
+token_path = await authorize_account('other@example.com', desktop=True, cdp_chrome=True)
 ```
 
 Commands raise `ValueError` for invalid flag combinations or missing email addresses, `PermissionError` when the credential directory is not writable, and `RuntimeError` for browser or Google Cloud Console failures.
@@ -37,8 +37,8 @@ def _check_output_writable(output):
     except OSError as e: raise PermissionError(f'Cannot write to output directory: {output}') from e
 
 
-def _check_account(account):
-    if not account or '@' not in account: raise ValueError('--account must be a Google account email')
+def _check_account(account, arg='--account'):
+    if not isinstance(account, str) or '@' not in account: raise ValueError(f'{arg} must be a Google account email')
 
 
 class _Profile:
@@ -97,7 +97,6 @@ async def provision(
     name:str='gclientids', # OAuth application and client name
     output:Path=None, # Credential directory; `$XDG_CONFIG_HOME/gclientid` if omitted
     owner:str=None, # Existing Cloud account for project creation; otherwise bootstrap through Cloud Console
-    account:str=None, # Google account email to authorize when `authorize` is `True`
     preset:str=None, # Default scope preset for later authorization; the saved one, else `google-apps`
     scopes=None, # Additional OAuth scopes to declare, beyond `max`
     apis=None, # Additional Google API service names to enable, beyond `max`
@@ -106,7 +105,7 @@ async def provision(
     desktop:bool=False, # Ensure the Desktop client instead of the Web client?
     accept_terms:bool=True, # Accept Google's API Services terms automatically?
     cdp_chrome:bool=False, # Use dedicated CDP Chrome instead of normal Chrome?
-    authorize:bool=False, # Also authorize `account` after provisioning?
+    authorize:str=None, # Google account email to authorize after provisioning
     remote:bool=False, # Authorize through appapis copy/paste instead of the local callback?
     open_browser:bool=True, # Open the appapis authorization URL in the default browser?
 ) -> Path: # Path to the saved OAuth client JSON file
@@ -114,10 +113,9 @@ async def provision(
 
     Safe to re-run: reuses an existing project and client, updates only missing redirect URIs or enabled APIs, saves settings to `config.ini` (or `config-internal.ini`), and returns the saved client JSON path.
     """
-    if account and not authorize: raise ValueError('--account requires --authorize')
-    if owner and '@' not in owner: raise ValueError('--owner must be a Google account email')
+    if owner: _check_account(owner, '--owner')
     if internal and not owner: raise ValueError('--internal requires an --owner with cloud-platform access')
-    if authorize: _check_account(account)
+    if authorize is not None: _check_account(authorize, '--authorize')
     profile = _Profile(output, internal, desktop, preset, scopes, cdp_chrome, remote, open_browser)
     extra = Preset(profile.scopes, [*profile.cfg.get('apis', ''), *listify(apis)])
     declared = MAX + extra
@@ -141,8 +139,8 @@ async def provision(
         config_path = profile.save(project=project, name=name, preset=profile.preset, scopes=' '.join(extra.scopes),
             apis=' '.join(extra.apis), audience='internal' if internal else 'external', reauth='true')
         if authorize: print('Authorizing Google account...')
-        if authorize and not remote: token,tpath = await profile.authorize(account, cdp)
-    if authorize and remote: token,tpath = await profile.authorize(account)
+        if authorize and not remote: token,tpath = await profile.authorize(authorize, cdp)
+    if authorize and remote: token,tpath = await profile.authorize(authorize)
     print(f'Project: {project}')
     print(f'Client: {path}')
     print(f'Config: {config_path}')
@@ -182,7 +180,6 @@ async def main(
     Name:str='gclientids', # OAuth application and client name
     Output:Path=None, # Credential directory; $XDG_CONFIG_HOME/gclientid if omitted
     owner:str=None, # Existing Cloud account for project creation; otherwise bootstrap through Cloud Console
-    Account:str=None, # Google account email to authorize with --authorize
     preset:str=None, # Default scope preset: google-apps, cloud, colab, workspace-addon, developer, workspace-admin, max, or gmail
     scope:Annotated[str, dict(action='append')]=None, # Additional OAuth scope to declare; may be repeated
     api:Annotated[str, dict(action='append')]=None, # Additional Google API service name to enable; may be repeated
@@ -191,12 +188,12 @@ async def main(
     desktop:bool=False, # Ensure the Desktop client instead of the Web client?
     accept_terms:bool=True, # Accept Google's API Services terms automatically?
     cdp_chrome:bool=False, # Use dedicated CDP Chrome instead of normal Chrome?
-    authorize:bool=False, # Also authorize a Google account after provisioning?
+    authorize:Annotated[str, dict(metavar='EMAIL')]=None, # Google account to authorize after provisioning
     remote:bool=False, # Authorize through appapis copy/paste instead of the local callback?
     open_browser:bool=True, # Open the appapis authorization URL in the default browser?
 ):
     "Ensure a Google Cloud project, its OAuth app, and a Web or Desktop OAuth client"
-    await provision(Project, Name, Output, owner, Account, preset, scope, api, redirect, internal, desktop, accept_terms,
+    await provision(Project, Name, Output, owner, preset, scope, api, redirect, internal, desktop, accept_terms,
         cdp_chrome, authorize, remote, open_browser)
 
 
