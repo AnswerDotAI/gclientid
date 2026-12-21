@@ -1,5 +1,12 @@
 <!-- do not remove -->
 
+## 0.1.12
+
+### New Features
+
+- Authorize a Google account with --authorize EMAIL ([#26](https://github.com/AnswerDotAI/gclientid/pull/26)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.11
 
 ### Bug Fixes
