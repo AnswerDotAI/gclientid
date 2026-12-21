@@ -17,6 +17,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
+from fastcdp import CDP
+from fastcdp.ext import ExtCDP
 from fastcore.basics import listify, store_attr
 from fastcore.script import call_parse
 from fastcore.xtras import mkdir_private
@@ -42,15 +44,16 @@ def _check_account(account, arg='--account'):
 
 
 class _Profile:
-    def __init__(self, output, internal, desktop, preset, scopes, cdp_chrome, remote, open_browser):
+    def __init__(self, output, internal, desktop, preset, scopes, cdp_chrome, remote, open_browser, cdp=None, saved_scopes=True):
         if desktop and remote: raise ValueError('Desktop clients authorize locally; --remote needs the Web client')
+        remote = remote or (not desktop and isinstance(cdp, ExtCDP))
         output = output_dir(output)
         _check_output_writable(output)
-        store_attr('output,internal,desktop,cdp_chrome,remote,open_browser')
+        store_attr('output,internal,desktop,cdp_chrome,remote,open_browser,cdp')
         self.path = client_file(internal, desktop, output)
         self.cfg = oauth_settings(output, internal=internal)
         self.preset = preset or self.cfg.get('preset') or 'google-apps'
-        self.scopes = [*self.cfg.get('scopes', ''), *listify(scopes)]
+        self.scopes = [*(self.cfg.get('scopes', '') if saved_scopes else ()), *listify(scopes)]
 
     def save(self, **settings):
         self.cfg['browser'] = 'cdp-chrome' if self.cdp_chrome else 'chrome'
@@ -60,6 +63,11 @@ class _Profile:
 
     @asynccontextmanager
     async def console(self):
+        if self.cdp is not None:
+            page = await self.cdp.new_page()
+            try: yield self.cdp,page
+            finally: await page.close()
+            return
         print(f'Connecting to {"CDP Chrome" if self.cdp_chrome else "Chrome"}...')
         cdp,page = await connect_browser(default_browser=not self.cdp_chrome)
         try: yield cdp,page
@@ -106,8 +114,9 @@ async def provision(
     accept_terms:bool=True, # Accept Google's API Services terms automatically?
     cdp_chrome:bool=False, # Use dedicated CDP Chrome instead of normal Chrome?
     authorize:str=None, # Google account email to authorize after provisioning
-    remote:bool=False, # Authorize through appapis copy/paste instead of the local callback?
+    remote:bool=False, # Authorize through the appapis redirect instead of the local callback?
     open_browser:bool=True, # Open the appapis authorization URL in the default browser?
+    cdp:CDP=None, # Existing CDP or ExtCDP connection; connect to local Chrome if omitted
 ) -> Path: # Path to the saved OAuth client JSON file
     """Ensure the Cloud project, its APIs and OAuth app, and one client exist, then optionally authorize an account.
 
@@ -116,7 +125,7 @@ async def provision(
     if owner: _check_account(owner, '--owner')
     if internal and not owner: raise ValueError('--internal requires an --owner with cloud-platform access')
     if authorize is not None: _check_account(authorize, '--authorize')
-    profile = _Profile(output, internal, desktop, preset, scopes, cdp_chrome, remote, open_browser)
+    profile = _Profile(output, internal, desktop, preset, scopes, cdp_chrome, remote, open_browser, cdp=cdp)
     extra = Preset(profile.scopes, [*profile.cfg.get('apis', ''), *listify(apis)])
     declared = MAX + extra
     path = profile.path
@@ -139,8 +148,8 @@ async def provision(
         config_path = profile.save(project=project, name=name, preset=profile.preset, scopes=' '.join(extra.scopes),
             apis=' '.join(extra.apis), audience='internal' if internal else 'external', reauth='true')
         if authorize: print('Authorizing Google account...')
-        if authorize and not remote: token,tpath = await profile.authorize(authorize, cdp)
-    if authorize and remote: token,tpath = await profile.authorize(authorize)
+        if authorize and (not profile.remote or profile.cdp is not None): token,tpath = await profile.authorize(authorize, cdp)
+    if authorize and profile.remote and profile.cdp is None: token,tpath = await profile.authorize(authorize)
     print(f'Project: {project}')
     print(f'Client: {path}')
     print(f'Config: {config_path}')
@@ -158,15 +167,17 @@ async def authorize_account(
     internal:bool=False, # Use the separately stored Internal OAuth client and token?
     desktop:bool=False, # Use the Desktop client and its token instead of the Web client?
     cdp_chrome:bool=False, # Use dedicated CDP Chrome instead of normal Chrome?
-    remote:bool=False, # Use appapis copy/paste instead of the local callback (Web clients only)?
+    remote:bool=False, # Use appapis redirect instead of the local callback (Web clients only)?
     open_browser:bool=True, # Open the appapis authorization URL in the default browser?
+    cdp:CDP=None, # Existing CDP or ExtCDP connection; connect to local Chrome if omitted
+    saved_scopes:bool=True, # Merge extra `scopes` saved in `config.ini`?
 ) -> Path: # Path to the saved authorized-user token JSON file
     "Authorize `account` with an existing OAuth client and save its refreshable token."
     _check_account(account)
-    profile = _Profile(output, internal, desktop, preset, scopes, cdp_chrome, remote, open_browser)
-    if profile.cfg.config_file.exists(): profile.save()
+    profile = _Profile(output, internal, desktop, preset, scopes, cdp_chrome, remote, open_browser, cdp=cdp, saved_scopes=saved_scopes)
+    if profile.cfg.config_file.exists() and cdp is None: profile.save()
     print(f'Authorizing Google account for {profile.preset}...')
-    if remote: token,tpath = await profile.authorize(account)
+    if cdp is not None or profile.remote: token,tpath = await profile.authorize(account, cdp)
     else:
         async with profile.console() as (cdp,_): token,tpath = await profile.authorize(account, cdp)
     print(f'Account: {token["account"]}')
