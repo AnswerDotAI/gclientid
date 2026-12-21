@@ -1,9 +1,9 @@
-import httpx2, pytest
+import asyncio, json, httpx2, pytest
 from google.auth.exceptions import RefreshError, TransportError
 from google.oauth2.credentials import Credentials
 
 from gclientid.config import config_dir, oauth_settings
-from gclientid.creds import client_file, reauth_cmd, token_file, token_name, _HttpxRequest, _reauth_default, _refresh_error
+from gclientid.creds import oauth_creds, client_file, reauth_cmd, token_file, token_name, _HttpxRequest, _reauth_default, _refresh_error
 
 
 def test_paths(tmp_path):
@@ -12,6 +12,14 @@ def test_paths(tmp_path):
     assert token_file('j@answer.ai', desktop=True, output=tmp_path) == tmp_path/'oauth-token-j@answer.ai-desktop.json'
     assert client_file() == config_dir()/'oauth-client.json'
     assert client_file(internal=True, desktop=True, output=tmp_path) == tmp_path/'oauth-client-internal-desktop.json'
+
+
+def test_token_scopes(tmp_path):
+    path = tmp_path/'token.json'
+    info = dict(refresh_token='r', token='t', client_id='c', client_secret='s', expiry='2099-01-01T00:00:00Z', scopes=None)
+    path.write_text(json.dumps(info))
+    assert asyncio.run(oauth_creds(path)).token_path == path
+    with pytest.raises(ValueError, match='lacks scopes a'): asyncio.run(oauth_creds(path, ['a'], reauth=False))
 
 
 def test_token_name():

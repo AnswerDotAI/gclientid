@@ -46,11 +46,21 @@ class _HttpxRequest(transport.Request):
         except httpx2.HTTPError as e: raise TransportError(e) from e
 
 
-def _suffix(internal=False, desktop=False): return ('-internal' if internal else '') + ('-desktop' if desktop else '')
+def _suffix(internal, desktop): return ('-internal' if internal else '') + ('-desktop' if desktop else '')
 
 
-def _reauth_default(token_path):
-    "Whether the store holding `token_path` asks for automatic re-authorization (`reauth = true` in its config)"
+def _token_path(token_path, account, internal, desktop):
+    if account and token_path: raise ValueError('Pass either `account` or `token_path`, not both')
+    if not account and not token_path: raise ValueError('Pass `account` or `token_path`')
+    return Path(token_path).expanduser() if token_path else token_file(account, internal, desktop)
+
+
+def _missing_scopes(saved, scopes):
+    granted = saved.get('scopes') or ()
+    return sorted(set(scopes or ()) - set(granted.split() if isinstance(granted, str) else granted))
+
+def _reauth_default(token_path, reauth=None):
+    if reauth is not None: return reauth
     account,internal,_ = token_name(token_path)
     return bool(account) and oauth_settings(Path(token_path).parent, internal=internal).get('reauth') == 'true'
 
@@ -93,17 +103,15 @@ async def oauth_creds(
 
     `@allow` is applied at definition so every imported copy is the sandbox-tracked wrapper: an expired token is refreshed on a worker thread, where only a tracked call's context survives the audit.
     """
-    if account and token_path: raise ValueError('Pass either `account` or `token_path`, not both')
-    if not account and not token_path: raise ValueError('Pass `account` or `token_path`')
-    path = Path(token_path).expanduser() if token_path else token_file(account, internal, desktop)
-    reauth = _reauth_default(path) if reauth is None else reauth
-
-    creds = Credentials.from_authorized_user_file(str(path)) if token_has_scopes(path, scopes) else None
-    if creds: creds.token_path = path
-    if creds and creds.valid: return creds
-    if creds and creds.expired and creds.refresh_token: return await refresh_creds(creds, reauth=reauth)
-    missing = sorted(set(scopes) - set(json.loads(path.read_text()).get('scopes', []))) if scopes and path.exists() else []
-    if reauth: return await reauthorize(path, scopes=missing)
+    path = _token_path(token_path, account, internal, desktop)
+    saved = json.loads(path.read_text()) if path.exists() else None
+    missing = _missing_scopes(saved, scopes) if saved is not None else []
+    if saved is not None and not missing:
+        creds = Credentials.from_authorized_user_info(saved)
+        creds.token_path = path
+        if creds.valid: return creds
+        if creds.expired and creds.refresh_token: return await refresh_creds(creds, reauth=reauth)
+    if _reauth_default(path, reauth): return await reauthorize(path, scopes=scopes)
     detail = f' lacks scopes {", ".join(missing)}' if missing else ' is missing or invalid'
     raise ValueError(f'Token {path}{detail}; run `{reauth_cmd(path)}` to authorize it')
 
@@ -120,7 +128,7 @@ async def refresh_creds(
     token_path = ifnone(token_path, getattr(creds, 'token_path', None))
     try: await asyncio.to_thread(creds.refresh, _HttpxRequest())
     except RefreshError as e:
-        if token_path and (_reauth_default(token_path) if reauth is None else reauth): return await reauthorize(token_path)
+        if token_path and _reauth_default(token_path, reauth): return await reauthorize(token_path)
         raise _refresh_error(creds, e) from e
     if token_path: _save_creds(creds, token_path)
     return creds
@@ -133,10 +141,8 @@ async def reauthorize(token_path:Path|str, scopes:list[str]|tuple[str, ...]|None
     account,internal,desktop = token_name(path)
     if not account: raise ValueError(f'Cannot re-authorize {path}: not a gclientid token file')
     cfg = oauth_settings(path.parent, internal=internal)
-    await authorize_account(account, path.parent, scopes=scopes, internal=internal, desktop=desktop, cdp_chrome=cfg.get('browser') == 'cdp-chrome')
-    creds = Credentials.from_authorized_user_file(str(path))
-    creds.token_path = path
-    return creds
+    path = await authorize_account(account, path.parent, scopes=scopes, internal=internal, desktop=desktop, cdp_chrome=cfg.get('browser') == 'cdp-chrome')
+    return await oauth_creds(path, scopes=scopes, reauth=False)
 
 
 async def logout(
@@ -146,9 +152,7 @@ async def logout(
     desktop:bool=False, # Select the Desktop-client token when revoking by `account`?
 ) -> None:
     "Revoke the token with Google and delete its local file; no-op if the file does not exist."
-    if account and token_path: raise ValueError('Pass either `account` or `token_path`, not both')
-    if not account and not token_path: raise ValueError('Pass `account` or `token_path`')
-    path = Path(token_path).expanduser() if token_path else token_file(account, internal, desktop)
+    path = _token_path(token_path, account, internal, desktop)
     if not path.exists(): return
     tok = json.loads(path.read_text())
     tok = tok.get('refresh_token') or tok.get('token')
@@ -163,9 +167,7 @@ def token_has_scopes(token_path:Path|str, scopes:list[str]|tuple[str, ...]|None)
     "Return whether the authorized-user token file at `token_path` exists and includes all of `scopes` (`None` matches any existing token)."
     token_path = Path(token_path).expanduser()
     if not token_path.exists(): return False
-    if scopes is None: return True
-    saved = set(json.loads(token_path.read_text()).get('scopes', []))
-    return set(scopes).issubset(saved)
+    return scopes is None or not _missing_scopes(json.loads(token_path.read_text()), scopes)
 
 
 """## Helpers"""

@@ -2,7 +2,7 @@ import pytest
 from urllib.parse import parse_qs, urlparse
 
 from gclientid.oauth import (CLOUD, DEV_REDIRECT_URIS, GOOGLE_APPS, LOCAL_REDIRECT_URI, MAX, REMOTE_REDIRECT_URI, _auth_request,
-    _callback_code, _client_config, _matching_refresh, oauth_config)
+    _callback_code, _client_config, _matching_refresh, _verified_email, oauth_config)
 
 
 def test_callback_code():
@@ -11,6 +11,13 @@ def test_callback_code():
     with pytest.raises(RuntimeError, match='access_denied: No thanks'):
         _callback_code('error=access_denied&error_description=No+thanks&state=expected', 'expected')
     with pytest.raises(RuntimeError, match='exactly one'): _callback_code('code=abc&error=access_denied&state=expected', 'expected')
+    with pytest.raises(RuntimeError, match='exactly one'): _callback_code('code=a&code=b&state=expected', 'expected')
+
+
+def test_account():
+    user = dict(email='bob@example.com', name='Rob')
+    assert _verified_email(user, 'BOB@example.com') == user['email']
+    with pytest.raises(RuntimeError, match='not account'): _verified_email(user, 'ob@example.com')
 
 
 def test_auth_redirect():

@@ -130,11 +130,10 @@ def _write_json(path:str|Path, data:dict) -> Path:
 
 def _authorized_user(token, client):
     "Convert an OAuth token response to google-auth authorized-user JSON"
-    created = datetime.fromisoformat(token['created_at'])
-    expiry = (created + timedelta(seconds=token['expires_in'])).astimezone(timezone.utc).replace(tzinfo=None)
+    expiry = datetime.now(timezone.utc) + timedelta(seconds=token['expires_in'])
     return dict(token=token['access_token'], refresh_token=token['refresh_token'], token_uri=client['token_uri'],
         client_id=client['client_id'], client_secret=client['client_secret'], scopes=token['scope'].split(),
-        expiry=expiry.isoformat() + 'Z', account=token['account'])
+        expiry=expiry.replace(tzinfo=None).isoformat() + 'Z', account=token['account'])
 
 
 async def wait_saved(
@@ -322,12 +321,12 @@ def _callback_code(payload, state):
     "Validate a copied OAuth callback payload and return its code"
     query = parse_qs(payload.strip().removeprefix('?'), keep_blank_values=True)
     if query.get('state') != [state]: raise RuntimeError('OAuth state did not match')
-    has_code,has_error = 'code' in query,'error' in query
-    if has_code == has_error: raise RuntimeError('OAuth callback must contain exactly one of code or error')
-    if has_error:
-        detail = query.get('error_description', [''])[0]
-        raise RuntimeError(': '.join(x for x in (query['error'][0], detail) if x))
-    return query['code'][0]
+    codes,errors = query.get('code', []),query.get('error', [])
+    if len(codes)+len(errors)!=1 or not (codes or errors)[0]:
+        raise RuntimeError('OAuth callback must contain exactly one of code or error')
+    if codes: return codes[0]
+    detail = query.get('error_description', [''])[0]
+    raise RuntimeError(': '.join(filter(None, (errors[0], detail))))
 
 
 def _is_loopback(uri): return urlparse(uri).hostname in ('127.0.0.1', 'localhost')
@@ -464,38 +463,23 @@ async def _open_cdp(cdp, auth_url, account, timeout):
         if watcher in done: await watcher
         await flow
     finally:
-        for task in (flow, watcher):
-            if not task.done(): task.cancel()
-        for task in (flow, watcher):
-            try: await task
-            except asyncio.CancelledError: pass
+        flow.cancel()
+        watcher.cancel()
+        await asyncio.gather(flow, watcher, return_exceptions=True)
         await page.close()
 
 
-async def _request_token(client:dict, scopes, account:str, cdp=None, remote:bool=False, open_browser:bool=True,
-    force_consent:bool=False, timeout:int=600, desktop:bool=False) -> dict:
-    "Run one Google authorization and token exchange"
-    if remote:
-        if desktop: raise ValueError('Desktop clients cannot use the appapis remote redirect; authorize locally')
-        auth_url,verifier,state,redirect_uri = _auth_request(client, scopes, account, REMOTE_REDIRECT_URI, force_consent)
-        print(f'Open this URL in a browser:\n\n{auth_url}\n')
-        if open_browser: webbrowser.open(auth_url)
-        payload = input('Paste the result from oauth.appapis.org: ')
-    else:
-        server,port,callback = await _start_callback(0 if desktop else LOCAL_PORT)
-        waiter = asyncio.create_task(asyncio.wait_for(callback, timeout))
-        try:
-            auth_url,verifier,state,redirect_uri = _auth_request(client, scopes, account, f'http://127.0.0.1:{port}/', force_consent, desktop)
-            if cdp: payload,_ = await asyncio.gather(waiter, _open_cdp(cdp, auth_url, account, timeout))
-            else:
-                webbrowser.open(auth_url)
-                payload = await waiter
-        finally:
-            if not waiter.done(): waiter.cancel()
-            server.close()
-            await server.wait_closed()
-    code = _callback_code(payload, state)
+def _verified_email(user, account):
+    email = user.get('email')
+    if not email: raise RuntimeError('Google did not return an email address')
+    if account:
+        hint = account.casefold()
+        match = hint == email.casefold() if '@' in hint else hint in f'{user.get("name", "")} {email}'.casefold()
+        if not match: raise RuntimeError(f'Google authorized {email!r}, not account={account!r}')
+    return email
 
+
+async def _exchange(client, code, verifier, redirect_uri, account):
     async with httpx2.AsyncClient(timeout=10) as http:
         data = dict(client_id=client['client_id'], client_secret=client['client_secret'], code=code,
             code_verifier=verifier, redirect_uri=redirect_uri, grant_type='authorization_code')
@@ -505,10 +489,7 @@ async def _request_token(client:dict, scopes, account:str, cdp=None, remote:bool
         userinfo = await http.get('https://openidconnect.googleapis.com/v1/userinfo',
             headers={'Authorization': f'Bearer {token["access_token"]}'})
     userinfo.raise_for_status()
-    user = userinfo.json()
-    token['account'] = user.get('email')
-    if account and account.casefold() not in f'{user.get("name", "")} {token["account"]}'.casefold():
-        raise RuntimeError(f'Google authorized {token["account"]!r}, not account={account!r}')
+    token['account'] = _verified_email(userinfo.json(), account)
     return token
 
 
@@ -546,13 +527,26 @@ async def authorize_google(
     token_path = Path(token_path)
     previous = json.loads(token_path.read_text()) if token_path.exists() else {}
     scopes = oauth_config(preset, scopes).scopes
+    if remote and desktop: raise ValueError('Desktop clients cannot use the appapis remote redirect; authorize locally')
     account = account or previous.get('account')
     refresh = await _reusable_refresh(previous, client, scopes, account)
-    token = await _request_token(client, scopes, account, cdp, remote, open_browser, force_consent=not refresh, desktop=desktop)
+    if remote:
+        url,verifier,state,redirect = _auth_request(client, scopes, account, REMOTE_REDIRECT_URI, not refresh)
+        print(f'Open this URL in a browser:\n\n{url}\n')
+        if open_browser: webbrowser.open(url)
+        payload = input('Paste the result from oauth.appapis.org: ')
+    else:
+        server,port,callback = await _start_callback(0 if desktop else LOCAL_PORT)
+        timeout = 600
+        async with server, asyncio.timeout(timeout):
+            url,verifier,state,redirect = _auth_request(client, scopes, account, f'http://127.0.0.1:{port}/', not refresh, desktop)
+            if cdp: await _open_cdp(cdp, url, account, timeout)
+            else: webbrowser.open(url)
+            payload = await callback
+    token = await _exchange(client, _callback_code(payload, state), verifier, redirect, account)
     if not token.get('refresh_token'):
         if not refresh: raise RuntimeError('Google did not return a refresh token after explicit consent')
         token['refresh_token'] = refresh
-    token['created_at'] = datetime.now(timezone.utc).isoformat()
     token = _authorized_user(token, client)
     _write_json(token_path, token)
     return token
