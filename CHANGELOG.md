@@ -1,5 +1,12 @@
 <!-- do not remove -->
 
+## 0.1.13
+
+### Bug Fixes
+
+- Preserve required OAuth scopes and use replacement credentials after reauthorization ([#27](https://github.com/AnswerDotAI/gclientid/pull/27)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.12
 
 ### New Features
