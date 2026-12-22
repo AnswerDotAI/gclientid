@@ -96,7 +96,7 @@ async def oauth_creds(
     internal:bool=False, # Select the Internal-audience token when loading by `account`?
     desktop:bool=False, # Select the Desktop-client token when loading by `account`?
     reauth:bool|None=None, # Run `gclientid-auth` on missing/insufficient/expired tokens (`None` follows store `reauth` config)
-) -> Credentials: # Valid `google.oauth2.credentials.Credentials` with `.token_path` attached
+) -> Credentials: # Valid `google.oauth2.credentials.Credentials` with `.token_path` and `.required_scopes` attached
     """Load OAuth credentials from `token_path` or from the stored token for `account`.
 
     Refreshes expired tokens asynchronously via `refresh_creds` and writes updated tokens back to disk. When `reauth` is enabled (or `None` with `reauth = true` in the store config), missing tokens, missing `scopes`, or rejected refreshes trigger one browser `reauthorize` pass.
@@ -108,7 +108,7 @@ async def oauth_creds(
     missing = _missing_scopes(saved, scopes) if saved is not None else []
     if saved is not None and not missing:
         creds = Credentials.from_authorized_user_info(saved)
-        creds.token_path = path
+        creds.token_path, creds.required_scopes = path, scopes
         if creds.valid: return creds
         if creds.expired and creds.refresh_token: return await refresh_creds(creds, reauth=reauth)
     if _reauth_default(path, reauth): return await reauthorize(path, scopes=scopes)
@@ -123,12 +123,12 @@ async def refresh_creds(
 ) -> Credentials: # Refreshed `Credentials` saved to `token_path` when set
     """Refresh `creds` on a worker thread and persist the updated token to `token_path`.
 
-    When Google rejects the refresh with `RefreshError` and `reauth` is enabled, runs one `reauthorize` call instead of raising `ValueError`.
+    When Google rejects the refresh with `RefreshError` and `reauth` is enabled, calls `reauthorize` once with the scopes required by `oauth_creds`.
     """
     token_path = ifnone(token_path, getattr(creds, 'token_path', None))
     try: await asyncio.to_thread(creds.refresh, _HttpxRequest())
     except RefreshError as e:
-        if token_path and _reauth_default(token_path, reauth): return await reauthorize(token_path)
+        if token_path and _reauth_default(token_path, reauth): return await reauthorize(token_path, scopes=getattr(creds, 'required_scopes', None))
         raise _refresh_error(creds, e) from e
     if token_path: _save_creds(creds, token_path)
     return creds

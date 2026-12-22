@@ -37,7 +37,9 @@ SERVICE_USAGE = 'https://serviceusage.googleapis.com/v1'
 
 async def _call(creds, method, url, **kwargs):
     "One authenticated Google API request, returning its JSON; Google's error body is the error message"
-    if not creds.valid: await refresh_creds(creds)
+    if not creds.valid:
+        if path := getattr(creds, 'token_path', None): creds = await oauth_creds(path, scopes=getattr(creds, 'required_scopes', None))
+        else: creds = await refresh_creds(creds)
     async with httpx2.AsyncClient(timeout=60) as http:
         r = await http.request(method, url, headers={'Authorization': f'Bearer {creds.token}'}, **kwargs)
     if r.is_error: raise RuntimeError(f'{method} {url}: {r.status_code} {r.text}')

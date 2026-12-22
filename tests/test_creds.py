@@ -1,9 +1,11 @@
 import asyncio, json, httpx2, pytest
+from unittest.mock import patch
 from google.auth.exceptions import RefreshError, TransportError
 from google.oauth2.credentials import Credentials
 
 from gclientid.config import config_dir, oauth_settings
 from gclientid.creds import oauth_creds, client_file, reauth_cmd, token_file, token_name, _HttpxRequest, _reauth_default, _refresh_error
+from gclientid.projects import enabled_apis
 
 
 def test_paths(tmp_path):
@@ -20,6 +22,25 @@ def test_token_scopes(tmp_path):
     path.write_text(json.dumps(info))
     assert asyncio.run(oauth_creds(path)).token_path == path
     with pytest.raises(ValueError, match='lacks scopes a'): asyncio.run(oauth_creds(path, ['a'], reauth=False))
+
+    expired = token_file('me@example.com', output=tmp_path)
+    expired.write_text(json.dumps(dict(info, expiry=None, token='stale', scopes=['a', 'b'])))
+    rejected = httpx2.Response(400, json={'error':'invalid_grant'})
+    with patch('httpx2.request', return_value=rejected), patch('gclientid.cli.authorize_account', return_value=path):
+        with pytest.raises(ValueError, match='lacks scopes b'): asyncio.run(oauth_creds(expired, ['b'], reauth=True))
+
+    cfg = oauth_settings(tmp_path, create=True)
+    cfg['reauth'] = 'true'
+    cfg.save()
+    creds = Credentials.from_authorized_user_file(expired)
+    creds.token_path = expired
+    def authorize(*args, **kwargs): return path.replace(expired)
+    async def page(req, **kwargs):
+        assert req.headers['Authorization'] == 'Bearer t'
+        return httpx2.Response(200, json=dict(services=[dict(config=dict(name="drive"))]) if 'pageToken' in req.url.params else {'nextPageToken':'2'})
+    with (patch('httpx2.request', return_value=rejected), patch('gclientid.cli.authorize_account', side_effect=authorize),
+          patch('httpx2.AsyncClient.send', side_effect=page)):
+        assert asyncio.run(enabled_apis(creds, 'project')) == {"drive"}
 
 
 def test_token_name():
