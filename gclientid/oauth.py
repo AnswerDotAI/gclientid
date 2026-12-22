@@ -26,6 +26,8 @@ from fastcore.basics import listify
 from fastcore.meta import delegates
 from fastcore.xtras import atomic_save
 
+from .creds import _missing_scopes
+
 __all__ = [
     'Preset', 'IDENTITY', 'GMAIL', 'GOOGLE_APPS', 'CLOUD', 'WORKSPACE_ADDON', 'WORKSPACE_ADMIN', 'COLAB', 'MAX',
     'PRESETS', 'DEV_REDIRECT_URIS', 'REDIRECT_URIS', 'oauth_config', 'connect_browser', 'wait_saved',
@@ -195,6 +197,12 @@ def console_form(tree:AXNode):
     return tree.find('form', within='main')
 
 
+async def _save_form(page, label, timeout):
+    form = console_form(await page.ax_tree())
+    await page.click(form.find('button', 'Save'), timeout=timeout)
+    await wait_saved(page, timeout, label)
+
+
 async def console_account(page:Page, timeout:int=10) -> str:
     "Return the email of the Google account signed into the Cloud Console."
     await page.goto('https://console.cloud.google.com/welcome', timeout=timeout)
@@ -333,7 +341,7 @@ def _callback_code(payload, state):
 def _is_loopback(uri): return urlparse(uri).hostname in ('127.0.0.1', 'localhost')
 
 
-def _auth_request(client, scopes, account, redirect_uri=LOCAL_REDIRECT_URI, force_consent=False, desktop=False):
+def _auth_request(client, scopes, account, redirect_uri, force_consent, desktop=False):
     "Create one PKCE authorization request"
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
@@ -344,11 +352,11 @@ def _auth_request(client, scopes, account, redirect_uri=LOCAL_REDIRECT_URI, forc
         access_type='offline', include_granted_scopes='true', code_challenge=challenge, code_challenge_method='S256', state=state)
     if force_consent: params['prompt'] = 'consent'
     if account and '@' in account: params['login_hint'] = account
-    return 'https://accounts.google.com/o/oauth2/v2/auth?' + urlencode(params),verifier,state,redirect_uri
+    return 'https://accounts.google.com/o/oauth2/v2/auth?' + urlencode(params),verifier,state
 
 
 async def _start_callback(port):
-    "Start a one-shot loopback listener; returns the server, its port, and a future for the callback query string"
+    "Start a one-shot loopback listener; returns the server, its redirect URI, and a future for the callback query string"
     callback = asyncio.get_running_loop().create_future()
 
     async def receive(reader, writer):
@@ -371,7 +379,7 @@ async def _start_callback(port):
 
     try: server = await asyncio.start_server(receive, '127.0.0.1', port)
     except OSError as e: raise RuntimeError(f'Local OAuth callback port {port} is busy; retry with --remote') from e
-    return server,server.sockets[0].getsockname()[1],callback
+    return server,f'http://127.0.0.1:{server.sockets[0].getsockname()[1]}/',callback
 
 
 async def _oauth_stage(page, labels, timeout):
@@ -388,34 +396,33 @@ async def _oauth_stage(page, labels, timeout):
     return tree
 
 
-async def _advance(page, target, labels, timeout):
-    "Click `target`, wait for the URL to change, then wait for the next OAuth stage."
-    prev = await page.eval('location.href')
-    await page.dom_click(target)
-    await wait_google(page, f'location.href !== {json.dumps(prev)}', timeout=timeout)
-    return await _oauth_stage(page, labels, timeout)
-
-
 async def _drive_oauth(page, account, timeout):
     "Advance each known Google OAuth screen at most once."
-    labels = ['Choose an account', 'Advanced', 'Select all', 'Continue', 'Allow']
-    tree = await _oauth_stage(page, labels, timeout)
+    async def advance(target, labels):
+        prev = await page.eval('location.href')
+        await page.dom_click(target)
+        await wait_google(page, f'location.href !== {json.dumps(prev)}', timeout=timeout)
+        return await _oauth_stage(page, labels, timeout)
+
+    consent = ['Select all', 'Continue', 'Allow']
+    after_account = ['Advanced', *consent]
+    tree = await _oauth_stage(page, ['Choose an account', *after_account], timeout)
     if tree and tree.find('heading', 'Choose an account'):
         accounts = tree.find_all('link', within='main', pred=lambda n: 'Use another account' not in n.name)
         matches = accounts if account is None else [n for n in accounts if account.casefold() in n.name.casefold()]
         if len(matches) != 1: raise ValueError(f'Choose one Google account with account=: {", ".join(n.name for n in accounts)}')
-        tree = await _advance(page, matches[0], labels[1:], timeout)
+        tree = await advance(matches[0], after_account)
     if tree and (advanced := tree.find('link', 'Advanced') or tree.find('button', 'Advanced')):
         await page.dom_click(advanced)
         unsafe = re.compile('unsafe')
         tree = await wait_ax(page, 'link', unsafe, timeout=timeout)
-        tree = await _advance(page, tree.find('link', unsafe), labels[2:], timeout)
-    if tree and not tree.find('checkbox', 'Select all') and (continue_ := tree.find('button', 'Continue')):
-        tree = await _advance(page, continue_, labels[2:], timeout)
+        tree = await advance(tree.find('link', unsafe), consent)
+    if tree and not tree.find('checkbox', 'Select all') and (proceed := tree.find('button', 'Continue')):
+        tree = await advance(proceed, consent)
     if tree and (select_all := tree.find('checkbox', 'Select all')):
         await page.dom_click(select_all)
         tree = await page.ax_tree()
-    if tree and (continue_ := tree.find('button', 'Continue')): tree = await _advance(page, continue_, ['Allow'], timeout)
+    if tree and (confirm := tree.find('button', 'Continue')): tree = await advance(confirm, ['Allow'])
     if tree and (allow := tree.find('button', 'Allow')): await page.dom_click(allow)
 
 
@@ -499,7 +506,7 @@ def _matching_refresh(previous, client, scopes, account):
     "Return a matching saved refresh token that covers the requested scopes"
     if previous.get('client_id') != client['client_id']: return
     if account and previous.get('account', '').casefold() != account.casefold(): return
-    if not set(scopes).issubset(previous.get('scopes', ())): return
+    if _missing_scopes(previous, scopes): return
     return previous.get('refresh_token')
 
 
@@ -533,15 +540,16 @@ async def authorize_google(
     account = account or previous.get('account')
     refresh = await _reusable_refresh(previous, client, scopes, account)
     if remote:
-        url,verifier,state,redirect = _auth_request(client, scopes, account, REMOTE_REDIRECT_URI, not refresh)
+        redirect = REMOTE_REDIRECT_URI
+        url,verifier,state = _auth_request(client, scopes, account, redirect, not refresh)
         print(f'Open this URL in a browser:\n\n{url}\n')
         if open_browser: webbrowser.open(url)
         payload = input('Paste the result from oauth.appapis.org: ')
     else:
-        server,port,callback = await _start_callback(0 if desktop else LOCAL_PORT)
+        server,redirect,callback = await _start_callback(0 if desktop else LOCAL_PORT)
         timeout = 600
         async with server, asyncio.timeout(timeout):
-            url,verifier,state,redirect = _auth_request(client, scopes, account, f'http://127.0.0.1:{port}/', not refresh, desktop)
+            url,verifier,state = _auth_request(client, scopes, account, redirect, not refresh, desktop)
             if cdp: await _open_cdp(cdp, url, account, timeout)
             else: webbrowser.open(url)
             payload = await callback
@@ -619,22 +627,19 @@ def domain_values(tree:AXNode) -> list[str]:
 async def set_branding(page:Page, project_id:str, timeout:int=10) -> bool:
     "Set `gclientid`'s homepage, privacy URL, and authorized domain, returning whether anything changed."
     await page.goto(f'https://console.cloud.google.com/auth/branding?project={project_id}', timeout=timeout)
-    tree = await wait_ax(page, 'textbox', 'Application home page', timeout=timeout)
-    changed = False
-    for label,value in (('Application home page', HOME_URL), ('Application privacy policy link', PRIVACY_URL)):
-        node = tree.find('textbox', label)
-        if node.value == value: continue
-        await page.fill_text(node, value)
-        changed = True
-    if DOMAIN not in domain_values(tree):
-        await page.click(tree.find('button', 'Add domain'))
-        tree = await wait_ax(page, 'textbox', _domain, pred=lambda n: not n.value, timeout=timeout)
-        await page.fill_text(console_form(tree).find_all('textbox', _domain)[-1], DOMAIN)
-        changed = True
-    if not changed: return False
-    tree = await page.ax_tree()
-    await page.click(console_form(tree).find('button', 'Save'))
-    await wait_saved(page, timeout, 'OAuth branding')
+    urls = (('Application home page', HOME_URL), ('Application privacy policy link', PRIVACY_URL))
+    tree = await wait_ax(page, 'textbox', urls[0][0], within='main', timeout=timeout)
+    changes = [(k,v) for k,v in urls if tree.find('textbox', k, within='main').value != v]
+    add_domain = DOMAIN not in domain_values(tree)
+    if not changes and not add_domain: return False
+    main = page.ax('main')
+    for label,value in changes: await main.fill('textbox', label, value, timeout=timeout)
+    if add_domain:
+        await main.click('button', 'Add domain', timeout=timeout)
+        empty = lambda n: not n.value
+        await wait_ax(page, 'textbox', _domain, within='main', pred=empty, timeout=timeout)
+        await main.fill('textbox', _domain, DOMAIN, pred=empty, timeout=timeout)
+    await _save_form(page, 'OAuth branding', timeout)
     return True
 
 
@@ -656,22 +661,19 @@ async def set_scopes(
         next_page = tree.find('button', re.compile('Next '), within='main', pred=lambda n: not n.props.get('disabled'))
         if not next_page: break
         await page.click(next_page)
-        tree = await wait_ax(page, 'gridcell', pred=lambda n: n.name not in names, timeout=timeout)
+        tree = await wait_ax(page, 'gridcell', within='main', pred=lambda n: n.name not in names, timeout=timeout)
     scopes = [s for s in scopes if s not in current]
     if not scopes: return []
     await page.click(tree.find('button', 'Add or remove scopes'))
-    tree = await wait_ax(page, 'dialog', 'Update selected scopes', timeout=timeout)
-    dialog = tree.find('dialog', 'Update selected scopes')
-    await page.fill_text(dialog.find('textbox', 'Manually paste scopes'), '\n'.join(scopes))
-    tree = await page.ax_tree()
-    await page.click(tree.find('dialog', 'Update selected scopes').find('button', 'Add to table'))
-    await wait_google(page, 'document.querySelector(\'[aria-label="Manually paste scopes"]\')?.value === ""', timeout=timeout)
-    tree = await page.ax_tree()
-    await page.click(tree.find('dialog', 'Update selected scopes').find('button', 'Update'))
-    await page.wait_for_text('Update selected scopes', present=False, timeout=timeout)
-    tree = await page.ax_tree()
-    await page.click(console_form(tree).find('button', 'Save'))
-    await wait_saved(page, timeout, 'OAuth scope')
+    title,field = 'Update selected scopes', 'Manually paste scopes'
+    await wait_ax(page, 'dialog', title, timeout=timeout)
+    dialog = page.ax('dialog', title)
+    await dialog.fill('textbox', field, '\n'.join(scopes), timeout=timeout)
+    await dialog.click('button', 'Add to table', timeout=timeout)
+    await wait_ax(page, 'textbox', field, within=('dialog', title), pred=lambda n: not n.value, timeout=timeout)
+    await dialog.click('button', 'Update', timeout=timeout)
+    await page.wait_for_text(title, present=False, timeout=timeout)
+    await _save_form(page, 'OAuth scope', timeout)
     return scopes
 
 
