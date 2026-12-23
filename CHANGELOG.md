@@ -1,5 +1,12 @@
 <!-- do not remove -->
 
+## 0.1.15
+
+### Bug Fixes
+
+- Prevent provisioning with OAuth clients from another Google Cloud project ([#29](https://github.com/AnswerDotAI/gclientid/pull/29)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.14
 
 ### Bug Fixes
