@@ -9,14 +9,11 @@ out of a token filename, and `reauth_cmd` and `reauthorize` turn that into the
 and re-exports the token functions from `fastgws.auth`; gclientid imports
 nothing from fastgws.
 
-Automatic re-authorization is a store setting, not a library default: `provision`
-writes `reauth = true` and `browser` into `config.ini`, `authorize_account`
-refreshes `browser`, and `oauth_creds`/`refresh_creds` read them from the token's
-own directory when `reauth=None`. Any `RefreshError` (a RAPT `Reauthentication is
-needed` or an `invalid_grant`), a missing token, or missing scopes then runs one
-`authorize_account` through `reauthorize`, which imports `cli` lazily to avoid
-the cycle. A token outside a provisioned store, or `reauth=False`, raises with
-the command instead. The September 2, 2026 live check broke the Desktop token's
+`provision` saves `reauth = true` and the browser in the store's config. `authorize_account` updates the browser choice. On a missing token, missing scope or rejected refresh, `_Reauth` resolves the account, client, scopes and browser from the request and the token's own store. The caller's explicit `reauth` setting overrides the store default.
+
+Automatic recovery calls `authorize_account` and reloads the new token with `reauth=False`. Manual recovery gives the equivalent command, including the output directory for a custom store. If the filename doesn't identify an account, replace the token directly.
+
+The September 2, 2026 live check broke the Desktop token's
 refresh token by hand and `oauth_creds(account=..., desktop=True)` repaired it
 through CDP Chrome without arguments.
 

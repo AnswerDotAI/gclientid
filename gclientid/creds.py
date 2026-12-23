@@ -59,12 +59,6 @@ def _missing_scopes(saved, scopes):
     granted = saved.get('scopes') or ()
     return sorted(set(scopes or ()) - set(granted.split() if isinstance(granted, str) else granted))
 
-def _reauth_default(token_path, reauth=None):
-    if reauth is not None: return reauth
-    account,internal,_ = token_name(token_path)
-    return bool(account) and oauth_settings(Path(token_path).parent, internal=internal).get('reauth') == 'true'
-
-
 def _save_creds(creds, token_path):
     "Write `creds` back over the token file, keeping the verified `account`"
     token_path = Path(token_path).expanduser()
@@ -76,13 +70,32 @@ def _save_creds(creds, token_path):
     return creds
 
 
-def _refresh_error(creds, err):
-    "Explain a Google refresh failure and how to recover"
-    cmd = reauth_cmd(getattr(creds, 'token_path', ''))
-    if 'Reauthentication is needed' in str(err):
-        account = f' for {creds.account}' if creds.account else ''
-        return ValueError(f'Google Cloud session expired{account}; run `{cmd}` to reauthenticate')
-    return ValueError(f'Token refresh failed; run `{cmd}` to reauthorize')
+class _Reauth:
+    "One authorization request, either run in the configured browser or shown as a command."
+    def __init__(self, token_path, scopes, reason='Cannot re-authorize'):
+        if not token_path: raise ValueError(f'{reason}; obtain fresh credentials or supply a token path')
+        path = Path(token_path).expanduser()
+        self.account,self.internal,self.desktop = token_name(path)
+        if not self.account: raise ValueError(f'{reason}; replace {path} with a fresh token or pass a gclientid token file')
+        self.output,self.scopes,self.reason = path.parent,scopes,reason
+        cfg = oauth_settings(self.output, internal=self.internal)
+        self.cdp_chrome,self.enabled = cfg.get('browser') == 'cdp-chrome',cfg.get('reauth') == 'true'
+
+    def command(self):
+        args = ['gclientid-auth', self.account]
+        if self.internal: args.append('--internal')
+        if self.desktop: args.append('--desktop')
+        if self.cdp_chrome: args.append('--cdp-chrome')
+        if self.output != output_dir(): args.extend(['--output', str(self.output)])
+        for scope in self.scopes or (): args.extend(['--scope', scope])
+        return shlex.join(args)
+
+    async def run(self, reauth):
+        if not ifnone(reauth, self.enabled): raise ValueError(f'{self.reason}; run `{self.command()}` to reauthorize')
+        from .cli import authorize_account
+        path = await authorize_account(self.account, self.output, scopes=self.scopes,
+                                       internal=self.internal, desktop=self.desktop, cdp_chrome=self.cdp_chrome)
+        return await oauth_creds(path, scopes=self.scopes, reauth=False)
 
 
 """## Loading, refreshing, and revoking tokens"""
@@ -111,9 +124,8 @@ async def oauth_creds(
         creds.token_path, creds.required_scopes = path, scopes
         if creds.valid: return creds
         if creds.expired and creds.refresh_token: return await refresh_creds(creds, reauth=reauth)
-    if _reauth_default(path, reauth): return await reauthorize(path, scopes=scopes)
     detail = f' lacks scopes {", ".join(missing)}' if missing else ' is missing or invalid'
-    raise ValueError(f'Token {path}{detail}; run `{reauth_cmd(path)}` to authorize it')
+    return await _Reauth(path, scopes, f'Token {path}{detail}').run(reauth)
 
 
 async def refresh_creds(
@@ -128,21 +140,17 @@ async def refresh_creds(
     token_path = ifnone(token_path, getattr(creds, 'token_path', None))
     try: await asyncio.to_thread(creds.refresh, _HttpxRequest())
     except RefreshError as e:
-        if token_path and _reauth_default(token_path, reauth): return await reauthorize(token_path, scopes=getattr(creds, 'required_scopes', None))
-        raise _refresh_error(creds, e) from e
+        reason = 'Token refresh failed'
+        if 'Reauthentication is needed' in str(e):
+            reason = 'Google Cloud session expired' + (f' for {creds.account}' if creds.account else '')
+        return await _Reauth(token_path, getattr(creds, 'required_scopes', None), reason).run(reauth)
     if token_path: _save_creds(creds, token_path)
     return creds
 
 
 async def reauthorize(token_path:Path|str, scopes:list[str]|tuple[str, ...]|None=None) -> Credentials:
     "Run the stored token's `gclientid-auth` workflow in the configured browser, adding `scopes`, and return fresh credentials."
-    from .cli import authorize_account
-    path = Path(token_path)
-    account,internal,desktop = token_name(path)
-    if not account: raise ValueError(f'Cannot re-authorize {path}: not a gclientid token file')
-    cfg = oauth_settings(path.parent, internal=internal)
-    path = await authorize_account(account, path.parent, scopes=scopes, internal=internal, desktop=desktop, cdp_chrome=cfg.get('browser') == 'cdp-chrome')
-    return await oauth_creds(path, scopes=scopes, reauth=False)
+    return await _Reauth(token_path, scopes).run(True)
 
 
 async def logout(
@@ -207,12 +215,12 @@ def token_name(token_path:Path|str) -> tuple[str, bool, bool]:
     return account,flags.get('internal', False),flags.get('desktop', False)
 
 
-def reauth_cmd(token_path:Path|str) -> str:
-    """Build the `gclientid-auth` shell command that recreates `token_path`.
+def reauth_cmd(token_path:Path|str, scopes:list[str]|tuple[str, ...]|None=None) -> str:
+    """Build the `gclientid-auth` command for this token and the required scopes.
 
     ```{python}
-    assert reauth_cmd(token_file('me@example.com', desktop=True)) == 'gclientid-auth me@example.com --desktop'
+    cmd = reauth_cmd(token_file('me@example.com', desktop=True))
+    assert cmd.startswith('gclientid-auth me@example.com --desktop')
     ```
     """
-    account,internal,desktop = token_name(token_path)
-    return shlex.join(['gclientid-auth', *([account] if account else []), *(['--internal'] if internal else []), *(['--desktop'] if desktop else [])])
+    return _Reauth(token_path, scopes).command()

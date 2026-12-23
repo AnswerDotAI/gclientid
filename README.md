@@ -199,7 +199,9 @@ Before opening OAuth, gclientid checks that a saved refresh token matches the cl
 
 A stored token stops working when Google rejects a refresh: a Workspace session policy asked for fresh proof of identity, the refresh token was revoked or idle for six months, or an account security change invalidated it. Every case has one repair, a new browser authorization, and gclientid can run it for you.
 
-`gclientid` writes `reauth = true` and the browser you used (`browser = chrome` or `cdp-chrome`) into `config.ini`. While `reauth` is on, `oauth_creds` reacts to a rejected refresh, a missing token, or a token that lacks the requested scopes by running the equivalent of `gclientid-auth` in that browser, waiting for you to complete any passkey prompt, and returning the fresh credentials. It runs one authorization only; a second failure is an error. Set `reauth = false` to get an error naming the command instead, which is what a copied token on a machine without `config.ini` does. `oauth_creds(..., reauth=True)` or `reauth=False` overrides the setting for one call.
+`gclientid` writes `reauth = true` and the browser you used (`browser = chrome` or `cdp-chrome`) into `config.ini`. When a token is missing, lacks the requested scopes or fails to refresh, `oauth_creds` opens that browser for authorization. It waits for you to complete any passkey prompt and returns fresh credentials. It tries once.
+
+Set `reauth = false` to get the equivalent `gclientid-auth` command instead. The command includes any required scopes, client flags, browser choice and custom token directory. A copied token without a config defaults to manual recovery. If the filename doesn't identify a gclientid account, replace the token directly. Pass `reauth=True` or `reauth=False` to override the setting for one call.
 
 Nothing here uses Google's RAPT protocol. A full authorization satisfies the same policy and also replaces the refresh token, so gclientid keeps one identity path.
 

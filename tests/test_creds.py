@@ -4,7 +4,7 @@ from google.auth.exceptions import RefreshError, TransportError
 from google.oauth2.credentials import Credentials
 
 from gclientid.config import config_dir, oauth_settings
-from gclientid.creds import oauth_creds, client_file, reauth_cmd, token_file, token_name, _HttpxRequest, _reauth_default, _refresh_error
+from gclientid.creds import oauth_creds, client_file, reauth_cmd, token_file, token_name, _HttpxRequest, refresh_creds
 from gclientid.projects import enabled_apis
 
 
@@ -47,27 +47,22 @@ def test_token_name():
     assert token_name(token_file('J@Answer.AI', True, True)) == ('j@answer.ai', True, True)
     assert token_name(token_file('a+b@example.com', desktop=True)) == ('a+b@example.com', False, True)
     assert token_name('other.json') == ('', False, False)
-    assert reauth_cmd(token_file('j@answer.ai', True, True)) == 'gclientid-auth j@answer.ai --internal --desktop'
-    assert reauth_cmd('other.json') == 'gclientid-auth'
+    with pytest.raises(ValueError, match='replace other.json'): reauth_cmd('other.json')
 
 
-def test_reauth_default(tmp_path):
-    path = token_file('j@answer.ai', internal=True, output=tmp_path)
-    assert not _reauth_default(path)
+def test_recovery(tmp_path):
+    path = token_file('j@answer.ai', internal=True, desktop=True, output=tmp_path)
     cfg = oauth_settings(tmp_path, create=True, internal=True)
-    cfg['reauth'] = 'true'
+    cfg['reauth'], cfg['browser'] = 'true', 'cdp-chrome'
     cfg.save()
-    assert _reauth_default(path)
-    assert not _reauth_default(token_file('j@answer.ai', output=tmp_path))
-    assert not _reauth_default(tmp_path/'other.json')
-
-
-def test_refresh_error():
-    creds = Credentials(token='expired', account='j@answer.ai')
-    creds.token_path = token_file('j@answer.ai', desktop=True)
-    err = _refresh_error(creds, RefreshError('Reauthentication is needed.'))
-    assert str(err) == 'Google Cloud session expired for j@answer.ai; run `gclientid-auth j@answer.ai --desktop` to reauthenticate'
-    assert str(_refresh_error(creds, RefreshError('invalid_grant'))) == 'Token refresh failed; run `gclientid-auth j@answer.ai --desktop` to reauthorize'
+    cmd = f'gclientid-auth j@answer.ai --internal --desktop --cdp-chrome --output {tmp_path} --scope drive --scope mail'
+    with pytest.raises(ValueError) as missing: asyncio.run(oauth_creds(path, ['drive', 'mail'], reauth=False))
+    assert cmd in str(missing.value)
+    creds = Credentials(token='old')
+    creds.token_path, creds.required_scopes = tmp_path/'old.json', ['drive', 'mail']
+    with patch.object(creds, 'refresh', side_effect=RefreshError('Reauthentication is needed.')):
+        with pytest.raises(ValueError, match='session expired') as rejected: asyncio.run(refresh_creds(creds, path, reauth=False))
+    assert cmd in str(rejected.value)
 
 
 def test_httpx_request():
