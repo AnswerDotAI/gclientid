@@ -20,6 +20,12 @@ def test_profile(tmp_path):
     profile.save(scopes='b c', preset='gmail')
     loaded = load('d')
     assert loaded.preset == 'gmail' and loaded.scopes == ['b', 'c', 'd']
+    (output/'oauth-client-internal.json').write_text('{"web":{"project_id":"alpha"}}')
+    assert loaded.project('alpha', None) == 'alpha'
+    with pytest.raises(ValueError, match='--output'): loaded.project('beta', None)
+    loaded.save(project='alpha')
+    loaded.path.write_text('{"installed":{"project_id":"beta"}}')
+    with pytest.raises(ValueError, match='--output'): loaded.project(None, None)
 
 
 def test_provision_validates_email_before_setup():

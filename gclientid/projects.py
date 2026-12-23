@@ -18,9 +18,10 @@ import asyncio, time
 
 import httpx2
 from fastcdp import Page
+from fastcore.basics import chunked
 
 from .creds import oauth_creds, refresh_creds
-from .oauth import CLOUD, console_form, wait_ax
+from .oauth import CLOUD, _missing, console_form, wait_ax
 from google.oauth2.credentials import Credentials
 
 __all__ = [
@@ -130,13 +131,13 @@ async def enabled_apis(creds:Credentials, project:str) -> set[str]:
 
 async def enable_apis(creds:Credentials, project:str, apis:list[str]|tuple[str, ...]) -> list[str]:
     "Enable only missing Google APIs through Service Usage in batches of 20, returning the newly enabled names."
-    project = _proj_name(project)
-    enabled = await enabled_apis(creds, project)
-    apis = [a for a in dict.fromkeys(apis) if a not in enabled]
-    for i in range(0, len(apis), 20):
-        operation = await _call(creds, 'POST', f'{SERVICE_USAGE}/{project}/services:batchEnable', json=dict(serviceIds=apis[i:i+20]))
+    if not apis: return []
+    missing = _missing(apis, await enabled_apis(creds, project))
+    url = f'{SERVICE_USAGE}/{_proj_name(project)}/services:batchEnable'
+    for batch in chunked(missing, 20):
+        operation = await _call(creds, 'POST', url, json=dict(serviceIds=batch))
         await _wait_operation(creds, SERVICE_USAGE, operation)
-    return apis
+    return missing
 
 
 def _add_roles(policy, member, roles):

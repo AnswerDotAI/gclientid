@@ -229,6 +229,10 @@ async def configure_app(
     if not internal: await publish_app(page, project_id, timeout)
 
 
+def _missing(requested, current=()):
+    "New redirect URIs, scopes or API names, once each in request order."
+    return [v for v in dict.fromkeys(listify(requested)) if v not in current]
+
 def _redirect_group(tree): return tree.find('group', 'Authorized redirect URIs')
 def redirect_values(tree:AXNode) -> list[str]:
     "Return the redirect URI values shown in a Web client form's `Authorized redirect URIs` group."
@@ -282,6 +286,7 @@ async def create_client(
     "Create an OAuth client and save its client JSON, in Google's `web` or `installed` shape"
     path = Path(path)
     if path.exists(): raise FileExistsError(path)
+    redirects = _missing(DESKTOP_REDIRECT_URIS if desktop else redirects)
     await page.goto(f'https://console.cloud.google.com/auth/clients/create?project={project_id}', timeout=timeout)
     tree = await wait_ax(page, 'heading', 'Create OAuth client ID', timeout=timeout)
     await page.click(tree.find('combobox', 'Application type'))
@@ -295,7 +300,7 @@ async def create_client(
     tree = await wait_ax(page, 'term', 'Client secret', timeout=timeout)
     dialog,client_id,client_secret = _created_client(tree)
     client = dict(client_id=client_id, project_id=project_id, auth_uri=AUTH_URI, token_uri=TOKEN_URI, auth_provider_x509_cert_url=CERT_URI,
-        client_secret=client_secret, redirect_uris=list(DESKTOP_REDIRECT_URIS if desktop else redirects))
+        client_secret=client_secret, redirect_uris=redirects)
     config = {'installed' if desktop else 'web': client}
     _write_json(path, config)
     await page.click(dialog.find('button', 'OK'))
@@ -316,14 +321,15 @@ async def add_redirects(
     await page.goto(f'https://console.cloud.google.com/auth/clients/{client["client_id"]}?project={client["project_id"]}', timeout=timeout)
     tree = await wait_ax(page, 'group', 'Authorized redirect URIs', timeout=timeout)
     current = redirect_values(tree)
-    missing = [u for u in redirects if u not in current]
+    missing = _missing(redirects, current)
     if missing:
         tree = await add_redirect_fields(page, missing, tree, timeout)
         await page.click_and_wait(console_form(tree).find('button', 'Save'), timeout=timeout)
-    if client.get('redirect_uris') != current + missing:
-        client['redirect_uris'] = current + missing
+        current.extend(missing)
+    if client.get('redirect_uris') != current:
+        client['redirect_uris'] = current
         _write_json(path, data)
-    return client['redirect_uris']
+    return current
 
 
 def _callback_code(payload, state):
@@ -593,23 +599,19 @@ async def setup_auth(
     if not opt: raise RuntimeError('Google did not offer a support email')
     await page.click(opt)
 
-    tree = await page.ax_tree()
-    await page.click(console_form(tree).find('button', 'Next'))
-    tree = await wait_ax(page, 'heading', 'Audience, step 2 of 4, in progress', timeout=timeout)
-    audience = 'Internal' if internal else 'External'
-    await page.click(console_form(tree).find('radio', audience))
-    tree = await page.ax_tree()
-    await page.click(console_form(tree).find('button', 'Next'))
+    async def advance(label, step):
+        await page.click(console_form(await page.ax_tree()).find('button', 'Next'))
+        tree = await wait_ax(page, 'heading', f'{label}, step {step} of 4, in progress', timeout=timeout)
+        return console_form(tree)
 
-    tree = await wait_ax(page, 'heading', 'Contact Information, step 3 of 4, in progress', timeout=timeout)
-    await page.fill_text(console_form(tree).find('textbox', 'Text field for emails'), opt.name)
+    form = await advance('Audience', 2)
+    await page.click(form.find('radio', 'Internal' if internal else 'External'))
+    form = await advance('Contact Information', 3)
+    await page.fill_text(form.find('textbox', 'Text field for emails'), opt.name)
     await page.press('Enter')
-    tree = await page.ax_tree()
-    await page.click(console_form(tree).find('button', 'Next'))
-
-    tree = await wait_ax(page, 'heading', 'Finish, step 4 of 4, in progress', timeout=timeout)
+    form = await advance('Finish', 4)
     if accept_terms:
-        await page.click(console_form(tree).find('checkbox', re.compile('I agree')))
+        await page.click(form.find('checkbox', re.compile('I agree')))
         tree = await page.ax_tree()
         await page.click(console_form(tree).find('button', 'Continue'))
         tree = await wait_ax(page, 'button', 'Create', timeout=timeout)
@@ -650,31 +652,30 @@ async def set_scopes(
     timeout:int=10, # Seconds to wait for each Console operation
 ) -> list[str]: # Newly added scope URLs (empty when all were already declared)
     "Add missing declared scopes without removing existing scopes, returning the newly added scopes."
-    scopes = [s for s in scopes if s.startswith('https://')]
-    if not scopes: return []
+    missing = [s for s in scopes if s.startswith('https://')]
+    if not missing: return []
     await page.goto(f'https://console.cloud.google.com/auth/scopes?project={project_id}', timeout=timeout)
     tree = await wait_ax(page, 'button', 'Add or remove scopes', timeout=timeout)
-    current = set()
     while True:
         names = {n.name for n in tree.find_all('gridcell', within='main')}
-        current.update(n.replace(' ', '').replace('.../auth/', AUTH_SCOPE) for n in names)
+        current = {name.replace(' ', '').replace('.../auth/', AUTH_SCOPE) for name in names}
+        missing = _missing(missing, current)
+        if not missing: return []
         next_page = tree.find('button', re.compile('Next '), within='main', pred=lambda n: not n.props.get('disabled'))
         if not next_page: break
         await page.click(next_page)
         tree = await wait_ax(page, 'gridcell', within='main', pred=lambda n: n.name not in names, timeout=timeout)
-    scopes = [s for s in scopes if s not in current]
-    if not scopes: return []
     await page.click(tree.find('button', 'Add or remove scopes'))
     title,field = 'Update selected scopes', 'Manually paste scopes'
     await wait_ax(page, 'dialog', title, timeout=timeout)
     dialog = page.ax('dialog', title)
-    await dialog.fill('textbox', field, '\n'.join(scopes), timeout=timeout)
+    await dialog.fill('textbox', field, '\n'.join(missing), timeout=timeout)
     await dialog.click('button', 'Add to table', timeout=timeout)
     await wait_ax(page, 'textbox', field, within=('dialog', title), pred=lambda n: not n.value, timeout=timeout)
     await dialog.click('button', 'Update', timeout=timeout)
     await page.wait_for_text(title, present=False, timeout=timeout)
     await _save_form(page, 'OAuth scope', timeout)
-    return scopes
+    return missing
 
 
 async def publish_app(page:Page, project_id:str, timeout:int=10) -> None:
