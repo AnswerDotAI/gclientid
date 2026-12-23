@@ -1,5 +1,12 @@
 <!-- do not remove -->
 
+## 0.1.14
+
+### Bug Fixes
+
+- Preserve requested scopes and token directories during reauthorization ([#28](https://github.com/AnswerDotAI/gclientid/pull/28)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.13
 
 ### Bug Fixes
