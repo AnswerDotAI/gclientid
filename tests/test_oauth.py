@@ -55,6 +55,7 @@ def test_matching_refresh():
     saved = dict(client_id='client', account='me@example.com', refresh_token='refresh', scopes=['a', 'b'])
     assert _matching_refresh(saved, client, ['a'], 'me@example.com') == 'refresh'
     assert _matching_refresh(saved, client, ['a'], None) == 'refresh'
+    assert not _matching_refresh(dict(saved, account=None), client, ['a'], None)
     assert _matching_refresh(dict(saved, scopes='drive gmail'), client, ['gmail'], None) == 'refresh'
     assert not _matching_refresh(saved, client, ['missing'], 'me@example.com')
     assert not _matching_refresh(saved, {'client_id': 'other'}, ['a'], 'me@example.com')

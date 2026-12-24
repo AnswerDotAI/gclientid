@@ -265,7 +265,7 @@ def _created_client(tree):
     client_id = next((v for v in values if v.endswith('.apps.googleusercontent.com')), None)
     client_secret = next((v for v in values if v != client_id), None)
     if not client_id or not client_secret: raise RuntimeError('Google did not expose the new client credentials')
-    return dialog,client_id,client_secret
+    return dialog,dict(client_id=client_id, client_secret=client_secret)
 
 
 def _client_config(data:dict):
@@ -286,11 +286,11 @@ async def create_client(
     "Create an OAuth client and save its client JSON, in Google's `web` or `installed` shape"
     path = Path(path)
     if path.exists(): raise FileExistsError(path)
-    redirects = _missing(DESKTOP_REDIRECT_URIS if desktop else redirects)
+    if desktop: app_type,kind,redirects = 'Desktop app','installed',list(DESKTOP_REDIRECT_URIS)
+    else: app_type,kind,redirects = 'Web application','web',_missing(redirects)
     await page.goto(f'https://console.cloud.google.com/auth/clients/create?project={project_id}', timeout=timeout)
     tree = await wait_ax(page, 'heading', 'Create OAuth client ID', timeout=timeout)
     await page.click(tree.find('combobox', 'Application type'))
-    app_type = 'Desktop app' if desktop else 'Web application'
     tree = await wait_ax(page, 'option', app_type, timeout=timeout)
     await page.click(tree.find('option', app_type))
     tree = await wait_ax(page, 'textbox', 'Name', timeout=timeout)
@@ -298,10 +298,9 @@ async def create_client(
     if not desktop: tree = await add_redirect_fields(page, redirects, tree, timeout)
     await page.click(console_form(tree).find('button', 'Create'))
     tree = await wait_ax(page, 'term', 'Client secret', timeout=timeout)
-    dialog,client_id,client_secret = _created_client(tree)
-    client = dict(client_id=client_id, project_id=project_id, auth_uri=AUTH_URI, token_uri=TOKEN_URI, auth_provider_x509_cert_url=CERT_URI,
-        client_secret=client_secret, redirect_uris=redirects)
-    config = {'installed' if desktop else 'web': client}
+    dialog,client = _created_client(tree)
+    client.update(project_id=project_id, auth_uri=AUTH_URI, token_uri=TOKEN_URI, auth_provider_x509_cert_url=CERT_URI, redirect_uris=redirects)
+    config = {kind: client}
     _write_json(path, config)
     await page.click(dialog.find('button', 'OK'))
     return config
@@ -511,7 +510,8 @@ async def _exchange(client, code, verifier, redirect_uri, account):
 def _matching_refresh(previous, client, scopes, account):
     "Return a matching saved refresh token that covers the requested scopes"
     if previous.get('client_id') != client['client_id']: return
-    if account and previous.get('account', '').casefold() != account.casefold(): return
+    if not (saved := previous.get('account')): return
+    if account and saved.casefold() != account.casefold(): return
     if _missing_scopes(previous, scopes): return
     return previous.get('refresh_token')
 

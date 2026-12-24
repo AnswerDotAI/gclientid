@@ -37,7 +37,7 @@ def _check_output_writable(output):
     except OSError as e: raise PermissionError(f'Cannot write to output directory: {output}') from e
 
 
-def _check_account(account, arg='--account'):
+def _check_account(account, arg='account'):
     if not isinstance(account, str) or '@' not in account: raise ValueError(f'{arg} must be a Google account email')
 
 
