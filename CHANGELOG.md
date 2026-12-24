@@ -1,5 +1,12 @@
 <!-- do not remove -->
 
+## 0.1.16
+
+### Bug Fixes
+
+- Require a saved account before reusing a refresh token ([#30](https://github.com/AnswerDotAI/gclientid/pull/30)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.15
 
 ### Bug Fixes
