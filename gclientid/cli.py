@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Annotated
 
 from fastcore.basics import listify, store_attr
+from fastcore.meta import delegates
 from fastcore.script import call_parse
 from fastcore.xtras import mkdir_private
 
@@ -112,7 +113,7 @@ async def provision(
     name:str='gclientids', # OAuth application and client name
     output:Path=None, # Credential directory; `$XDG_CONFIG_HOME/gclientid` if omitted
     owner:str=None, # Existing Cloud account for project creation; otherwise bootstrap through Cloud Console
-    preset:str=None, # Default scope preset for later authorization; the saved one, else `google-apps`
+    preset:str=None, # Default scope preset: google-apps, cloud, colab, workspace-addon, developer, workspace-admin, max or gmail (saved, else google-apps)
     scopes=None, # Additional OAuth scopes to declare, beyond `max`
     apis=None, # Additional Google API service names to enable, beyond `max`
     redirects=None, # Additional Web client redirect URIs, beyond the defaults
@@ -181,39 +182,28 @@ async def authorize_account(
 
 
 @call_parse
+@delegates(provision, but='project,name,output,scopes,apis,redirects')
 async def main(
     Project:str=None, # Google Cloud project ID; the saved one, else the owner's stable `gclientids-*` ID
     Name:str='gclientids', # OAuth application and client name
     Output:Path=None, # Credential directory; $XDG_CONFIG_HOME/gclientid if omitted
-    owner:str=None, # Existing Cloud account for project creation; otherwise bootstrap through Cloud Console
-    preset:str=None, # Default scope preset: google-apps, cloud, colab, workspace-addon, developer, workspace-admin, max, or gmail
     scope:Annotated[str, dict(action='append')]=None, # Additional OAuth scope to declare; may be repeated
     api:Annotated[str, dict(action='append')]=None, # Additional Google API service name to enable; may be repeated
     redirect:Annotated[str, dict(action='append')]=None, # Additional Web client redirect URI; may be repeated
-    internal:bool=False, # Use the Internal-audience project and separate *-internal credential files?
-    desktop:bool=False, # Ensure the Desktop client instead of the Web client?
-    accept_terms:bool=True, # Accept Google's API Services terms automatically?
-    cdp_chrome:bool=False, # Use dedicated CDP Chrome instead of normal Chrome?
     authorize:Annotated[str, dict(metavar='EMAIL')]=None, # Google account to authorize after provisioning
-    remote:bool=False, # Authorize through appapis copy/paste instead of the local callback?
-    open_browser:bool=True, # Open the appapis authorization URL in the default browser?
+    **kwargs
 ):
     "Ensure a Google Cloud project, its OAuth app, and a Web or Desktop OAuth client"
-    await provision(Project, Name, Output, owner, preset, scope, api, redirect, internal, desktop, accept_terms,
-        cdp_chrome, authorize, remote, open_browser)
+    await provision(project=Project, name=Name, output=Output, scopes=scope, apis=api, redirects=redirect, authorize=authorize, **kwargs)
 
 
 @call_parse
+@delegates(authorize_account, but='output,scopes')
 async def auth(
     Account:str, # Google account email to authorize
     Output:Path=None, # Credential directory; $XDG_CONFIG_HOME/gclientid if omitted
-    preset:str=None, # Scope preset; defaults to the provisioned setting or google-apps
     scope:Annotated[str, dict(action='append')]=None, # Additional OAuth scope; may be repeated
-    internal:bool=False, # Use the separately stored Internal OAuth client and token?
-    desktop:bool=False, # Use the Desktop client and its token instead of the Web client?
-    cdp_chrome:bool=False, # Use dedicated CDP Chrome instead of normal Chrome?
-    remote:bool=False, # Use appapis copy/paste instead of the local callback (Web clients only)?
-    open_browser:bool=True, # Open the appapis authorization URL in the default browser?
+    **kwargs
 ):
     "Authorize a Google account using an existing OAuth client"
-    await authorize_account(Account, Output, preset, scope, internal, desktop, cdp_chrome, remote, open_browser)
+    await authorize_account(Account, output=Output, scopes=scope, **kwargs)
