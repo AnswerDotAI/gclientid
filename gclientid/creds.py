@@ -75,17 +75,16 @@ class _Reauth:
     def __init__(self, token_path, scopes, reason='Cannot re-authorize'):
         if not token_path: raise ValueError(f'{reason}; obtain fresh credentials or supply a token path')
         path = Path(token_path).expanduser()
-        self.account,self.internal,self.desktop = token_name(path)
+        self.account,internal,desktop = token_name(path)
         if not self.account: raise ValueError(f'{reason}; replace {path} with a fresh token or pass a gclientid token file')
         self.output,self.scopes,self.reason = path.parent,scopes,reason
-        cfg = oauth_settings(self.output, internal=self.internal)
-        self.cdp_chrome,self.enabled = cfg.get('browser') == 'cdp-chrome',cfg.get('reauth') == 'true'
+        cfg = oauth_settings(self.output, internal=internal)
+        self.flags = dict(internal=internal, desktop=desktop, cdp_chrome=cfg.get('browser')=='cdp-chrome')
+        self.enabled = cfg.get('reauth')=='true'
 
     def command(self):
         args = ['gclientid-auth', self.account]
-        if self.internal: args.append('--internal')
-        if self.desktop: args.append('--desktop')
-        if self.cdp_chrome: args.append('--cdp-chrome')
+        args.extend('--'+k.replace('_','-') for k,v in self.flags.items() if v)
         if self.output != output_dir(): args.extend(['--output', str(self.output)])
         for scope in self.scopes or (): args.extend(['--scope', scope])
         return shlex.join(args)
@@ -93,8 +92,7 @@ class _Reauth:
     async def run(self, reauth):
         if not ifnone(reauth, self.enabled): raise ValueError(f'{self.reason}; run `{self.command()}` to reauthorize')
         from .cli import authorize_account
-        path = await authorize_account(self.account, self.output, scopes=self.scopes,
-                                       internal=self.internal, desktop=self.desktop, cdp_chrome=self.cdp_chrome)
+        path = await authorize_account(self.account, self.output, scopes=self.scopes, **self.flags)
         return await oauth_creds(path, scopes=self.scopes, reauth=False)
 
 

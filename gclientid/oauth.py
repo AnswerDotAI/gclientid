@@ -113,13 +113,16 @@ SIGNIN_CHALLENGE = r"location.hostname === 'accounts.google.com' && /\/challenge
 Connect to a signed-in Chrome session with `connect_browser`, configure the OAuth app with `configure_app`, create a Web or Desktop client with `create_client`, register redirect URIs with `add_redirects`, and run local or remote PKCE authorization with `authorize_google`.
 """
 
+async def _connect_browser(default_browser, **kwargs):
+    try: return await (CDP.connect(**kwargs) if default_browser else CDP.remote())
+    except FileNotFoundError: raise RuntimeError('Enable Allow remote debugging in chrome://inspect/#remote-debugging, then retry') from None
+
 async def connect_browser(
     default_browser:bool=True, # Use normal Chrome instead of CDP Chrome?
     timeout:int=60, # Seconds to wait for normal Chrome's approval
 ) -> tuple[CDP, Page]:
     "Connect to Chrome and return its connection and a new page"
-    try: cdp = await (CDP.connect(timeout=timeout) if default_browser else CDP.remote())
-    except FileNotFoundError: raise RuntimeError('Enable Allow remote debugging in chrome://inspect/#remote-debugging, then retry') from None
+    cdp = await _connect_browser(default_browser, timeout=timeout)
     return cdp, await cdp.new_page()
 
 
@@ -464,25 +467,24 @@ async def _watch_managed_profile_notices(cdp, return_target, timeout):
 
 async def _open_cdp(cdp, auth_url, account, timeout):
     "Open an authorization URL in CDP Chrome and wait for its loopback redirect."
-    page = await cdp.new_page()
-    await cdp.target.activateTarget(targetId=page.t)
-    watcher = asyncio.create_task(_watch_managed_profile_notices(cdp, page.t, timeout))
+    async with await cdp.new_page() as page:
+        await cdp.target.activateTarget(targetId=page.t)
+        watcher = asyncio.create_task(_watch_managed_profile_notices(cdp, page.t, timeout))
 
-    async def drive():
-        await page.goto(auth_url, wait=None)
-        await _drive_oauth(page, account, timeout)
-        await wait_google(page, "location.hostname === '127.0.0.1'", timeout=timeout)
+        async def drive():
+            await page.goto(auth_url, wait=None)
+            await _drive_oauth(page, account, timeout)
+            await wait_google(page, "location.hostname === '127.0.0.1'", timeout=timeout)
 
-    flow = asyncio.create_task(drive())
-    try:
-        done,_ = await asyncio.wait((flow, watcher), return_when=asyncio.FIRST_COMPLETED)
-        if watcher in done: await watcher
-        await flow
-    finally:
-        flow.cancel()
-        watcher.cancel()
-        await asyncio.gather(flow, watcher, return_exceptions=True)
-        await page.close()
+        flow = asyncio.create_task(drive())
+        try:
+            done,_ = await asyncio.wait((flow, watcher), return_when=asyncio.FIRST_COMPLETED)
+            if watcher in done: await watcher
+            await flow
+        finally:
+            flow.cancel()
+            watcher.cancel()
+            await asyncio.gather(flow, watcher, return_exceptions=True)
 
 
 def _verified_email(user, account):
