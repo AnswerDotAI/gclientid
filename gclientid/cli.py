@@ -25,7 +25,7 @@ from fastcore.xtras import mkdir_private
 from .config import oauth_settings, output_dir, project_id
 from .creds import client_file, oauth_creds, token_file
 from .oauth import (CLOUD, MAX, REDIRECT_URIS, Preset, add_redirects, authorize_google, configure_app,
-    connect_browser, console_account, create_client, oauth_config, _client_config)
+    _connect_browser, console_account, create_client, oauth_config, _client_config)
 from .projects import enable_apis, ensure_project_ui, provision_project
 
 __all__ = ['provision', 'authorize_account']
@@ -72,13 +72,11 @@ class _Profile:
         return self.cfg.config_file
 
     @asynccontextmanager
-    async def console(self):
+    async def browser(self):
         print(f'Connecting to {"CDP Chrome" if self.cdp_chrome else "Chrome"}...')
-        cdp,page = await connect_browser(default_browser=not self.cdp_chrome)
-        try: yield cdp,page
-        finally:
-            try: await page.close()
-            finally: await cdp.close()
+        cdp = await _connect_browser(default_browser=not self.cdp_chrome)
+        try: yield cdp
+        finally: await cdp.close()
 
     async def ensure_client(self, page, project, name, redirects):
         uris = [*REDIRECT_URIS, *listify(redirects)]
@@ -136,7 +134,7 @@ async def provision(
     project = profile.project(project, owner)
     extra = Preset(profile.scopes, [*profile.cfg.get('apis', ''), *listify(apis)])
     declared = MAX + extra
-    async with profile.console() as (cdp,page):
+    async with profile.browser() as cdp, await cdp.new_page() as page:
         email = owner or await console_account(page)
         if not project: project = profile.project(None, email)
         service = 'Resource Manager' if owner else 'Cloud Console'
@@ -178,7 +176,7 @@ async def authorize_account(
     profile = _Profile(output, internal, desktop, preset, scopes, cdp_chrome, remote, open_browser)
     if profile.cfg.config_file.exists(): profile.save()
     if remote: return await profile.authorize(account)
-    async with profile.console() as (cdp,_): return await profile.authorize(account, cdp)
+    async with profile.browser() as cdp: return await profile.authorize(account, cdp)
 
 
 @call_parse
