@@ -1,5 +1,12 @@
 <!-- do not remove -->
 
+## 0.1.17
+
+### Bug Fixes
+
+- Avoid opening an unused browser tab during authorization ([#31](https://github.com/AnswerDotAI/gclientid/pull/31)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.16
 
 ### Bug Fixes
