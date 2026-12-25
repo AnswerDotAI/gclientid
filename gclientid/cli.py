@@ -138,12 +138,12 @@ async def provision(
     async with profile.console() as (cdp,page):
         email = owner or await console_account(page)
         if not project: project = profile.project(None, email)
+        service = 'Resource Manager' if owner else 'Cloud Console'
+        print(f'Ensuring Google Cloud project {project} through {service}...')
         if owner:
-            print(f'Ensuring Google Cloud project {project} through Resource Manager...')
-            await provision_project(owner, project, name=name, domain=owner.rsplit('@', 1)[1] if internal else None, apis=declared.apis)
-        else:
-            print(f'Ensuring Google Cloud project {project} through Cloud Console...')
-            await ensure_project_ui(page, project, name=name)
+            domain = owner.rsplit('@', 1)[1] if internal else None
+            await provision_project(owner, project, name=name, domain=domain, apis=declared.apis)
+        else: await ensure_project_ui(page, project, name=name)
         print('Configuring the OAuth app...')
         await configure_app(page, project, name, declared.scopes, internal, email, accept_terms)
         await profile.ensure_client(page, project, name, redirects)

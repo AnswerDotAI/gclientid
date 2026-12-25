@@ -130,10 +130,12 @@ def _write_json(path:str|Path, data:dict) -> Path:
     return path
 
 
-def _authorized_user(token, client):
+def _authorized_user(token, client, previous_refresh):
     "Convert an OAuth token response to google-auth authorized-user JSON"
+    refresh = token.get('refresh_token') or previous_refresh
+    if not refresh: raise RuntimeError('Google did not return a refresh token after explicit consent')
     expiry = datetime.now(timezone.utc) + timedelta(seconds=token['expires_in'])
-    return dict(token=token['access_token'], refresh_token=token['refresh_token'], token_uri=client['token_uri'],
+    return dict(token=token['access_token'], refresh_token=refresh, token_uri=client['token_uri'],
         client_id=client['client_id'], client_secret=client['client_secret'], scopes=token['scope'].split(),
         expiry=expiry.replace(tzinfo=None).isoformat() + 'Z', account=token['account'])
 
@@ -560,10 +562,7 @@ async def authorize_google(
             else: webbrowser.open(url)
             payload = await callback
     token = await _exchange(client, _callback_code(payload, state), verifier, redirect, account)
-    if not token.get('refresh_token'):
-        if not refresh: raise RuntimeError('Google did not return a refresh token after explicit consent')
-        token['refresh_token'] = refresh
-    token = _authorized_user(token, client)
+    token = _authorized_user(token, client, refresh)
     _write_json(token_path, token)
     return token
 

@@ -72,9 +72,9 @@ async def provision_project(
     creds = await cloud_creds(account)
     parent = (await find_organization(creds, domain))['name'] if domain else None
     project = await find_project(creds, project_id)
-    if project and parent and project.get('parent') != parent:
+    if project is None: project = await create_project(creds, project_id, name, parent)
+    elif parent and project.get('parent') != parent:
         raise RuntimeError(f'{project_id} belongs to {project.get("parent")}, not {parent}')
-    if not project: project = await create_project(creds, project_id, name, parent)
     await grant_project_roles(creds, project['name'], f'user:{account}')
     await enable_apis(creds, project['name'], apis)
     return project
