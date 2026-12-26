@@ -18,7 +18,6 @@ from pathlib import Path
 from typing import Annotated
 
 from fastcore.basics import listify, store_attr
-from fastcore.meta import delegates
 from fastcore.script import call_parse
 from fastcore.xtras import mkdir_private
 
@@ -30,6 +29,8 @@ from .projects import enable_apis, ensure_project_ui, provision_project
 
 __all__ = ['provision', 'authorize_account']
 
+def _csv(value): return value.replace(',', ' ').split()
+_ListArg = Annotated[list[str], dict(type=_csv, metavar='LIST')]
 
 def _check_output_writable(output):
     try:
@@ -47,9 +48,10 @@ class _Profile:
         if desktop and remote: raise ValueError('Desktop clients authorize locally; --remote needs the Web client')
         output = output_dir(output)
         _check_output_writable(output)
-        store_attr('output,internal,desktop,cdp_chrome,remote,open_browser')
+        store_attr('output,internal,desktop,remote,open_browser')
         self.path = client_file(internal, desktop, output)
         self.cfg = oauth_settings(output, internal=internal)
+        self.cdp_chrome = cdp_chrome or self.cfg.get('browser') == 'cdp-chrome'
         self.preset = preset or self.cfg.get('preset') or 'google-apps'
         oauth_config(self.preset)
         self.scopes = [*self.cfg.get('scopes', ''), *listify(scopes)]
@@ -65,9 +67,10 @@ class _Profile:
                 raise ValueError(f'{path} belongs to project {saved}, not {project}. Use a separate --output directory.')
         return project
 
-    def save(self, **settings):
-        self.cfg['browser'] = 'cdp-chrome' if self.cdp_chrome else 'chrome'
-        for k,v in settings.items(): self.cfg[k] = v
+    def save(self, authorize=None, **settings):
+        if not authorize: self.cfg['preset'] = self.preset
+        self.cfg.d.setdefault('reauth', 'true')
+        self.cfg.d.update(settings, browser='cdp-chrome' if self.cdp_chrome else 'chrome')
         self.cfg.save()
         return self.cfg.config_file
 
@@ -107,31 +110,32 @@ class _Profile:
 
 
 async def provision(
-    project:str=None, # Google Cloud project ID; the saved one, else the owner's stable `gclientids-*` ID
-    name:str='gclientids', # OAuth application and client name
-    output:Path=None, # Credential directory; `$XDG_CONFIG_HOME/gclientid` if omitted
+    Project:str=None, # Google Cloud project ID; the saved one, else the owner's stable `gclientids-*` ID
+    Name:str=None, # OAuth application and client name (saved, else gclientids)
+    Output:Path=None, # Credential directory; `$XDG_CONFIG_HOME/gclientid` if omitted
     owner:str=None, # Existing Cloud account for project creation; otherwise bootstrap through Cloud Console
-    preset:str=None, # Default scope preset: google-apps, cloud, colab, workspace-addon, developer, workspace-admin, max or gmail (saved, else google-apps)
-    scopes=None, # Additional OAuth scopes to declare, beyond `max`
-    apis=None, # Additional Google API service names to enable, beyond `max`
-    redirects=None, # Additional Web client redirect URIs, beyond the defaults
+    preset:str=None, # Access preset for this grant, or the saved default when provisioning without --authorize
+    scopes:_ListArg=None, # Additional OAuth scopes to declare and request on later grants (comma-separated)
+    apis:_ListArg=None, # Additional Google API service names to enable (comma-separated)
+    redirects:Annotated[list[str], dict(type=str, action='append', metavar='URI')]=None, # Additional Web redirect URI (repeatable)
     internal:bool=False, # Use the Internal-audience project and its separate `*-internal` credential files?
     desktop:bool=False, # Ensure the Desktop client instead of the Web client?
     accept_terms:bool=True, # Accept Google's API Services terms automatically?
-    cdp_chrome:bool=False, # Use dedicated CDP Chrome instead of normal Chrome?
-    authorize:str=None, # Google account email to authorize after provisioning
+    cdp_chrome:bool=False, # Use dedicated CDP Chrome instead of the configured browser?
+    authorize:Annotated[str, dict(metavar='EMAIL')]=None, # Google account email to authorize after provisioning
     remote:bool=False, # Authorize through appapis copy/paste instead of the local callback?
     open_browser:bool=True, # Open the appapis authorization URL in the default browser?
 ) -> Path: # Path to the saved OAuth client JSON file
-    """Ensure the Cloud project, its APIs and OAuth app, and one client exist, then optionally authorize an account.
+    """Set up a Google OAuth client. Add --authorize EMAIL to authorize an account now.
 
     Safe to re-run: reuses an existing project and client, updates only missing redirect URIs or enabled APIs, saves settings to `config.ini` (or `config-internal.ini`), and returns the saved client JSON path.
     """
     if owner: _check_account(owner, '--owner')
     if internal and not owner: raise ValueError('--internal requires an --owner with cloud-platform access')
     if authorize is not None: _check_account(authorize, '--authorize')
-    profile = _Profile(output, internal, desktop, preset, scopes, cdp_chrome, remote, open_browser)
-    project = profile.project(project, owner)
+    profile = _Profile(Output, internal, desktop, preset, scopes, cdp_chrome, remote, open_browser)
+    name = Name or profile.cfg.get('name') or 'gclientids'
+    project = profile.project(Project, owner)
     extra = Preset(profile.scopes, [*profile.cfg.get('apis', ''), *listify(apis)])
     declared = MAX + extra
     async with profile.browser() as cdp, await cdp.new_page() as page:
@@ -150,8 +154,8 @@ async def provision(
             creds = await profile.owner_creds(email, cdp)
             print(f'Checking {len(declared.apis)} Google APIs through Service Usage...')
             await enable_apis(creds, project, declared.apis)
-        config_path = profile.save(project=project, name=name, preset=profile.preset, scopes=' '.join(extra.scopes),
-            apis=' '.join(extra.apis), audience='internal' if internal else 'external', reauth='true')
+        config_path = profile.save(authorize, project=project, name=name, scopes=' '.join(extra.scopes),
+            apis=' '.join(extra.apis), audience='internal' if internal else 'external')
         print(f'Project: {project}')
         print(f'Client: {profile.path}')
         print(f'Config: {config_path}')
@@ -162,46 +166,21 @@ async def provision(
 
 async def authorize_account(
     account:str, # Google account email to authorize
-    output:Path=None, # Credential directory; `$XDG_CONFIG_HOME/gclientid` if omitted
+    Output:Path=None, # Credential directory; `$XDG_CONFIG_HOME/gclientid` if omitted
     preset:str=None, # Scope preset; the saved default, else `google-apps`
-    scopes=None, # Additional OAuth scopes
+    scopes:_ListArg=None, # Additional OAuth scopes for this grant (comma-separated)
     internal:bool=False, # Use the separately stored Internal OAuth client and token?
     desktop:bool=False, # Use the Desktop client and its token instead of the Web client?
-    cdp_chrome:bool=False, # Use dedicated CDP Chrome instead of normal Chrome?
+    cdp_chrome:bool=False, # Use dedicated CDP Chrome instead of the configured browser?
     remote:bool=False, # Use appapis copy/paste instead of the local callback (Web clients only)?
     open_browser:bool=True, # Open the appapis authorization URL in the default browser?
 ) -> Path: # Path to the saved authorized-user token JSON file
     "Authorize `account` with an existing OAuth client and save its refreshable token."
     _check_account(account)
-    profile = _Profile(output, internal, desktop, preset, scopes, cdp_chrome, remote, open_browser)
-    if profile.cfg.config_file.exists(): profile.save()
+    profile = _Profile(Output, internal, desktop, preset, scopes, cdp_chrome, remote, open_browser)
     if remote: return await profile.authorize(account)
     async with profile.browser() as cdp: return await profile.authorize(account, cdp)
 
 
-@call_parse
-@delegates(provision, but='project,name,output,scopes,apis,redirects')
-async def main(
-    Project:str=None, # Google Cloud project ID; the saved one, else the owner's stable `gclientids-*` ID
-    Name:str='gclientids', # OAuth application and client name
-    Output:Path=None, # Credential directory; $XDG_CONFIG_HOME/gclientid if omitted
-    scope:Annotated[str, dict(action='append')]=None, # Additional OAuth scope to declare; may be repeated
-    api:Annotated[str, dict(action='append')]=None, # Additional Google API service name to enable; may be repeated
-    redirect:Annotated[str, dict(action='append')]=None, # Additional Web client redirect URI; may be repeated
-    authorize:Annotated[str, dict(metavar='EMAIL')]=None, # Google account to authorize after provisioning
-    **kwargs
-):
-    "Ensure a Google Cloud project, its OAuth app, and a Web or Desktop OAuth client"
-    await provision(project=Project, name=Name, output=Output, scopes=scope, apis=api, redirects=redirect, authorize=authorize, **kwargs)
-
-
-@call_parse
-@delegates(authorize_account, but='output,scopes')
-async def auth(
-    Account:str, # Google account email to authorize
-    Output:Path=None, # Credential directory; $XDG_CONFIG_HOME/gclientid if omitted
-    scope:Annotated[str, dict(action='append')]=None, # Additional OAuth scope; may be repeated
-    **kwargs
-):
-    "Authorize a Google account using an existing OAuth client"
-    await authorize_account(Account, output=Output, scopes=scope, **kwargs)
+main = call_parse(provision)
+auth = call_parse(authorize_account)

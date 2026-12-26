@@ -1,8 +1,10 @@
-import asyncio, json, httpx2, pytest
+import asyncio, json, shlex, httpx2, pytest
 from unittest.mock import patch
 from google.auth.exceptions import RefreshError, TransportError
 from google.oauth2.credentials import Credentials
 
+from fastcore.script import anno_parser
+from gclientid.cli import authorize_account
 from gclientid.config import config_dir, oauth_settings
 from gclientid.creds import oauth_creds, client_file, reauth_cmd, token_file, token_name, _HttpxRequest, refresh_creds
 from gclientid.projects import enabled_apis
@@ -55,7 +57,10 @@ def test_recovery(tmp_path):
     cfg = oauth_settings(tmp_path, create=True, internal=True)
     cfg['reauth'], cfg['browser'] = 'true', 'cdp-chrome'
     cfg.save()
-    cmd = f'gclientid-auth j@answer.ai --internal --desktop --cdp-chrome --output {tmp_path} --scope drive --scope mail'
+    cmd = reauth_cmd(path, ['drive', 'mail'])
+    args = anno_parser(authorize_account).parse_args(shlex.split(cmd)[1:])
+    assert args.account == 'j@answer.ai' and args.Output == tmp_path and args.internal and args.desktop and args.cdp_chrome
+    assert args.preset == 'identity' and args.scopes == ['drive', 'mail']
     with pytest.raises(ValueError) as missing: asyncio.run(oauth_creds(path, ['drive', 'mail'], reauth=False))
     assert cmd in str(missing.value)
     creds = Credentials(token='old')
@@ -63,6 +68,8 @@ def test_recovery(tmp_path):
     with patch.object(creds, 'refresh', side_effect=RefreshError('Reauthentication is needed.')):
         with pytest.raises(ValueError, match='session expired') as rejected: asyncio.run(refresh_creds(creds, path, reauth=False))
     assert cmd in str(rejected.value)
+    path.write_text(json.dumps(dict(scopes=['drive'])))
+    assert reauth_cmd(path, ['mail']) == cmd
 
 
 def test_httpx_request():

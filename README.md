@@ -1,13 +1,6 @@
 # gclientid
 
-`gclientid` creates a personal Google OAuth application in your own Google Cloud account, with a Web client for scripts and local web apps and a Desktop client for software you distribute. It can also authorize Google accounts and save standard refreshable tokens for Gmail, Drive, Calendar, Contacts, Tasks, Google Cloud, and Workspace administration.
-
-There are two operations:
-
-1. **Provisioning** finds or creates one stable Cloud project per owner and configures its OAuth client in a signed-in Chrome. It reuses or obtains a Cloud-access token for the owner, then batch-enables APIs through Service Usage rather than visiting each API's Console page. Every run converges on that state, so it is safe to repeat. No existing credentials are needed; `--owner` uses existing Cloud credentials for project creation too. Google provides no supported API for a general-purpose OAuth client; its programmatic client API creates IAP-only clients.
-2. **Authorization** grants a client access to a Google account's requested data and writes a token. Normally it drives a signed-in Chrome and receives Google's response on a one-shot local callback; remote sessions can instead use a PKCE-protected appapis copy/paste callback.
-
-`gclientid` can do both in one command, but provisioning is the default. Everything runs locally and `gcloud` is neither used nor required.
+Use Google APIs from Python with a refreshable token for each Google account. `gclientid` handles project setup and authorization in a signed-in Chrome. No `gcloud` installation or existing credentials are required.
 
 ## Install
 
@@ -16,6 +9,20 @@ pip install gclientid
 ```
 
 ## Quick start
+
+For Gmail, start with a signed-in Chrome that [allows remote debugging](#1-choose-a-browser-for-oauth-setup):
+
+```bash
+gclientid --authorize me@example.com --preset gmail
+```
+
+That sets up the client and authorizes Gmail for this account. For another account on the same client:
+
+```bash
+gclientid-auth other@example.com --preset gmail
+```
+
+## Setup options
 
 ### 1. Choose a browser for OAuth setup
 
@@ -49,7 +56,7 @@ This finds or creates your default project through the signed-in Cloud Console, 
 
 The default project ID is `gclientids-` plus a hash of the signed-in account's email, so it is the same on every machine and every run. Reruns reuse the existing project and saved client. They query enabled services and enable only missing APIs. Branding and scopes are read from the Console and saved only when changes are needed.
 
-The Web client is registered with `http://127.0.0.1:53682/` for the local callback, `https://oauth.appapis.org/redirect` for remote authorization, and `http://localhost:<port>/redirect` and `http://127.0.0.1:<port>/redirect` for ports 5001, 5002, 8000, and 8080. A local [fasthtml](https://www.fastht.ml/) app can sign in with the same client. Add more with `--redirect`; re-running registers any the client lacks.
+The Web client is registered with `http://127.0.0.1:53682/` for the local callback, `https://oauth.appapis.org/redirect` for remote authorization, and `http://localhost:<port>/redirect` and `http://127.0.0.1:<port>/redirect` for ports 5001, 5002, 8000, and 8080. A local [fasthtml](https://www.fastht.ml/) app can sign in with the same client. Add more with one `--redirects` per URI; re-running registers any the client lacks.
 
 A Desktop client for software you distribute, which accepts any loopback port and has no redirect list, is one flag away and lives in the same project:
 
@@ -85,7 +92,7 @@ gclientid-auth me@example.com --preset cloud
 gclientid-auth me@example.com
 ```
 
-`gclientid-auth` connects to your normal Chrome, opens the authorization there, advances Google's account and consent screens once, and receives the result automatically through a one-shot listener bound only to `127.0.0.1:53682`. Chrome asks you to approve the debugging connection. Complete any passkey or other browser-native security prompt Google requires.
+`gclientid-auth` uses the saved browser, or normal Chrome when none is configured. It handles consent and receives the result on a one-shot listener at `127.0.0.1:53682`. Confirm the debugging connection in normal Chrome and complete any passkey prompts. This command never changes the saved settings.
 
 When a Workspace login makes Chrome offer to create a managed browser profile, gclientid selects **Use Chrome without an account** and returns to the authorization tab. This keeps the dedicated CDP profile usable with multiple Google accounts. Native passkey and Touch ID prompts still require the user.
 
@@ -111,13 +118,7 @@ gclientid-auth me@example.com --remote
 
 The URL is printed and opened in the default browser. Click **Copy** on the appapis result page and paste its compact `code=...&state=...` result into the waiting CLI. Add `--no-open-browser` when the browser is on another machine. The PKCE verifier remains on the machine running gclientid. Only the Web client can use this route.
 
-To provision and immediately authorize in one invocation:
-
-```bash
-gclientid --authorize me@example.com
-```
-
-The same Chrome connection handles setup and authorization. Add `--cdp-chrome` for the dedicated profile or `--remote` to close the setup browser and use appapis copy/paste for authorization.
+For `gclientid --authorize EMAIL`, the same Chrome connection handles setup and local authorization. With `--remote`, setup still needs Chrome. Both the owner's Cloud grant (when needed) and the data grant use appapis copy/paste.
 
 ## Access presets
 
@@ -130,22 +131,27 @@ Provisioning declares every scope in the `max` preset on the project and enables
 - `workspace-addon` requests identity and Google Cloud access and enables the APIs needed to manage Workspace add-on deployments.
 - `developer` combines `google-apps` with `cloud-platform`. Cloud access remains limited by the authorized account's IAM roles.
 - `workspace-admin` combines `google-apps` with broad Admin SDK and Enterprise License Manager access. Admin operations remain limited by the account's Workspace privileges.
-- `max` combines `google-apps`, `developer`, `workspace-admin`, and `colab`. It is every scope and API in gclientid's built-in presets, not every API Google offers.
+- `max` covers all the built-in scopes and APIs, including Workspace Add-ons.
+- `identity` requests identity alone. Token recovery uses this base to request the scopes on a particular grant.
 
-Choose the default while provisioning, or override it for one authorization:
+`gclientid --preset` sets the default only when run without `--authorize`. Both `gclientid --authorize EMAIL --preset` and `gclientid-auth EMAIL --preset` choose a preset for one grant:
 
 ```bash
 gclientid --preset max
 gclientid-auth me@example.com --preset gmail
 ```
 
-Scopes and APIs beyond `max` are declared and enabled on the project while provisioning, and every later authorization requests them:
+`gclientid --apis` enables additional services. `gclientid --scopes` declares extra scopes on the project and saves them for all later grants, even when combined with `--authorize`:
 
 ```bash
-gclientid --scope https://www.googleapis.com/auth/forms.body --api forms.googleapis.com
+gclientid --scopes https://www.googleapis.com/auth/forms.body,https://www.googleapis.com/auth/forms.responses.readonly --apis forms.googleapis.com
 ```
 
-Repeat `--scope` and `--api` as needed. `gclientid-auth --scope` adds a scope to one authorization.
+Use one comma-separated list per option. For extra scopes on just one authorization, use `gclientid-auth`:
+
+```bash
+gclientid-auth me@example.com --preset colab --scopes https://www.googleapis.com/auth/drive
+```
 
 ### Internal Workspace applications
 
@@ -199,7 +205,9 @@ Before opening OAuth, gclientid checks that a saved refresh token matches the cl
 
 A stored token stops working when Google rejects a refresh: a Workspace session policy asked for fresh proof of identity, the refresh token was revoked or idle for six months, or an account security change invalidated it. Every case has one repair, a new browser authorization, and gclientid can run it for you.
 
-`gclientid` writes `reauth = true` and the browser you used (`browser = chrome` or `cdp-chrome`) into `config.ini`. When a token is missing, lacks the requested scopes or fails to refresh, `oauth_creds` opens that browser for authorization. It waits for you to complete any passkey prompt and returns fresh credentials. It tries once.
+Setup saves `reauth = true` by default and remembers the browser (`chrome` or `cdp-chrome`). Rerunning setup preserves `reauth = false`. To switch back from CDP Chrome, set `browser = chrome` in the same file.
+
+If a token is missing, lacks required scopes or fails to refresh, `oauth_creds` tries once in the saved browser. It requests identity, the previous grant's scopes and any newly required scopes. With no recorded or required scopes, it uses the saved preset. Configured extra scopes still apply.
 
 Set `reauth = false` to get the equivalent `gclientid-auth` command instead. The command includes any required scopes, client flags, browser choice and custom token directory. A copied token without a config defaults to manual recovery. If the filename doesn't identify a gclientid account, replace the token directly. Pass `reauth=True` or `reauth=False` to override the setting for one call.
 
@@ -215,7 +223,7 @@ Google may still require a passkey or Touch ID for a broad grant even when the a
 
 ## Python API
 
-Use `provision` to set up the client and authorize an account in one session. It returns the client JSON path. Call `authorize_account` to authorize another account with that client and get its token path:
+`provision` returns the saved client path. `authorize_account` uses an existing client and returns the token path. The Python keywords `Project`, `Name` and `Output` give the CLI its `-p`, `-n` and `-o` flags. Pass lists for `scopes`, `apis` and `redirects`.
 
 ```python
 from gclientid import authorize_account, provision

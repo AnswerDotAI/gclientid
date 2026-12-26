@@ -1,6 +1,13 @@
 import asyncio, pytest
+from fastcore.script import anno_parser
 from gclientid.cli import _Profile, provision
 from gclientid.config import project_id
+
+
+def test_cli():
+    opts = anno_parser(provision).parse_args('-p demo -n test -o apps --scopes a,b --apis a,b --redirects u,v --redirects v'.split())
+    assert (opts.Project, opts.Name, str(opts.Output)) == ('demo', 'test', 'apps')
+    assert opts.scopes == opts.apis == ['a', 'b'] and opts.redirects == ['u,v', 'v']
 
 
 def test_project_id():
@@ -11,22 +18,26 @@ def test_project_id():
 
 def test_profile(tmp_path):
     output = tmp_path/'new'
-    def load(scope): return _Profile(output, internal=True, desktop=True, preset=None, scopes=[scope], cdp_chrome=True, remote=False, open_browser=True)
-    profile = load('a')
+    def load(scope, preset=None, cdp=False):
+        return _Profile(output, internal=True, desktop=True, preset=preset, scopes=[scope], cdp_chrome=cdp, remote=False, open_browser=True)
+    profile = load('a', 'gmail', True)
     assert output.is_dir() and not any(output.iterdir())
     assert profile.cfg.config_file == output/'config-internal.ini'
     assert profile.path == output/'oauth-client-internal-desktop.json'
-    assert profile.preset == 'google-apps' and profile.scopes == ['a']
-    profile.save(scopes='b c', preset='gmail')
-    loaded = load('d')
-    assert loaded.preset == 'gmail' and loaded.scopes == ['b', 'c', 'd']
+    assert profile.preset == 'gmail' and profile.scopes == ['a']
+    profile.save(scopes='b c')
+    loaded = load('d', 'colab')
+    assert loaded.preset == 'colab' and loaded.cdp_chrome and loaded.scopes == ['b', 'c', 'd']
     (output/'oauth-client-internal.json').write_text('{"web":{"project_id":"alpha"}}')
     assert loaded.project('alpha', None) == 'alpha'
     with pytest.raises(ValueError, match='--output'): loaded.project('beta', None)
-    loaded.save(project='alpha')
+    loaded.cfg['reauth'] = 'false'
+    loaded.save(authorize='me@example.com', project='alpha')
+    saved = load('e')
+    assert saved.preset == 'gmail' and saved.cfg['reauth'] == 'false'
     loaded.path.write_text('{"installed":{"project_id":"beta"}}')
     with pytest.raises(ValueError, match='--output'): loaded.project(None, None)
 
 
 def test_provision_validates_email_before_setup():
-    with pytest.raises(ValueError, match='--authorize'): asyncio.run(provision(authorize='not-an-email', output=__file__))
+    with pytest.raises(ValueError, match='--authorize'): asyncio.run(provision(authorize='not-an-email', Output=__file__))
