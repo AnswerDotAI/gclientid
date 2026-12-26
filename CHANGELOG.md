@@ -1,5 +1,12 @@
 <!-- do not remove -->
 
+## 0.1.19
+
+### Bug Fixes
+
+- Wait for the requested account and form controls during Google OAuth setup ([#33](https://github.com/AnswerDotAI/gclientid/pull/33)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.18
 
 ### Breaking Changes
