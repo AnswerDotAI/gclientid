@@ -1,5 +1,12 @@
 <!-- do not remove -->
 
+## 0.1.18
+
+### Breaking Changes
+
+- Separate account grants from setup defaults and simplify CLI options ([#32](https://github.com/AnswerDotAI/gclientid/pull/32)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.17
 
 ### Bug Fixes
