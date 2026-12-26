@@ -55,9 +55,11 @@ def _token_path(token_path, account, internal, desktop):
     return Path(token_path).expanduser() if token_path else token_file(account, internal, desktop)
 
 
-def _missing_scopes(saved, scopes):
+def _granted_scopes(saved):
     granted = saved.get('scopes') or ()
-    return sorted(set(scopes or ()) - set(granted.split() if isinstance(granted, str) else granted))
+    return granted.split() if isinstance(granted, str) else granted
+
+def _missing_scopes(saved, scopes): return sorted(set(scopes or ()).difference(_granted_scopes(saved)))
 
 def _save_creds(creds, token_path):
     "Write `creds` back over the token file, keeping the verified `account`"
@@ -77,7 +79,10 @@ class _Reauth:
         path = Path(token_path).expanduser()
         self.account,internal,desktop = token_name(path)
         if not self.account: raise ValueError(f'{reason}; replace {path} with a fresh token or pass a gclientid token file')
-        self.output,self.scopes,self.reason = path.parent,scopes,reason
+        self.output,self.required,self.reason = path.parent,scopes,reason
+        granted = _granted_scopes(json.loads(path.read_text())) if path.exists() else ()
+        self.scopes = list(dict.fromkeys([*granted, *(scopes or ())]))
+        self.preset = 'identity' if self.scopes else None
         cfg = oauth_settings(self.output, internal=internal)
         self.flags = dict(internal=internal, desktop=desktop, cdp_chrome=cfg.get('browser')=='cdp-chrome')
         self.enabled = cfg.get('reauth')=='true'
@@ -86,14 +91,14 @@ class _Reauth:
         args = ['gclientid-auth', self.account]
         args.extend('--'+k.replace('_','-') for k,v in self.flags.items() if v)
         if self.output != output_dir(): args.extend(['--output', str(self.output)])
-        for scope in self.scopes or (): args.extend(['--scope', scope])
+        if self.scopes: args.extend(['--preset', self.preset, '--scopes', ','.join(self.scopes)])
         return shlex.join(args)
 
     async def run(self, reauth):
         if not ifnone(reauth, self.enabled): raise ValueError(f'{self.reason}; run `{self.command()}` to reauthorize')
         from .cli import authorize_account
-        path = await authorize_account(self.account, self.output, scopes=self.scopes, **self.flags)
-        return await oauth_creds(path, scopes=self.scopes, reauth=False)
+        path = await authorize_account(self.account, self.output, preset=self.preset, scopes=self.scopes, **self.flags)
+        return await oauth_creds(path, scopes=self.required, reauth=False)
 
 
 """## Loading, refreshing, and revoking tokens"""

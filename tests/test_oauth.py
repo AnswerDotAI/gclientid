@@ -42,6 +42,7 @@ def test_client_config():
 def test_presets():
     addon = oauth_config('workspace-addon')
     assert set(CLOUD.scopes) <= set(addon.scopes) and 'gsuiteaddons.googleapis.com' in addon.apis
+    assert set(addon.apis) <= set(MAX.apis)
     assert 'https://www.googleapis.com/auth/apps.licensing' in MAX.scopes and 'licensing.googleapis.com' in MAX.apis
     extra = oauth_config('gmail', scopes='https://www.googleapis.com/auth/forms.body', apis='forms.googleapis.com')
     assert extra.scopes[-1].endswith('forms.body') and extra.apis[-1] == 'forms.googleapis.com'
