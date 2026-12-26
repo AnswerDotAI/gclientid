@@ -18,21 +18,21 @@ def test_project_id():
 
 def test_profile(tmp_path):
     output = tmp_path/'new'
-    def load(scope, preset=None, cdp=False):
-        return _Profile(output, internal=True, desktop=True, preset=preset, scopes=[scope], cdp_chrome=cdp, remote=False, open_browser=True)
-    profile = load('a', 'gmail', True)
+    def load(scope, preset=None, cdp=False, apis=None):
+        return _Profile(output, internal=True, desktop=True, preset=preset, scopes=[scope], cdp_chrome=cdp, remote=False, open_browser=True, apis=apis)
+    profile = load('a', 'gmail', True, ['one', 'two'])
     assert output.is_dir() and not any(output.iterdir())
     assert profile.cfg.config_file == output/'config-internal.ini'
     assert profile.path == output/'oauth-client-internal-desktop.json'
-    assert profile.preset == 'gmail' and profile.scopes == ['a']
-    profile.save(scopes='b c')
+    assert profile.preset == 'gmail' and profile.extra.scopes == ('a',)
+    profile.save('alpha', 'App', None)
     loaded = load('d', 'colab')
-    assert loaded.preset == 'colab' and loaded.cdp_chrome and loaded.scopes == ['b', 'c', 'd']
+    assert loaded.preset == 'colab' and loaded.cdp_chrome and loaded.extra.scopes == ('a', 'd') and loaded.extra.apis == ('one', 'two')
     (output/'oauth-client-internal.json').write_text('{"web":{"project_id":"alpha"}}')
     assert loaded.project('alpha', None) == 'alpha'
     with pytest.raises(ValueError, match='--output'): loaded.project('beta', None)
     loaded.cfg['reauth'] = 'false'
-    loaded.save(authorize='me@example.com', project='alpha')
+    loaded.save('alpha', 'App', 'me@example.com')
     saved = load('e')
     assert saved.preset == 'gmail' and saved.cfg['reauth'] == 'false'
     loaded.path.write_text('{"installed":{"project_id":"beta"}}')
