@@ -21,7 +21,7 @@ from fastcdp import Page
 from fastcore.basics import chunked
 
 from .creds import oauth_creds, refresh_creds
-from .oauth import CLOUD, _missing, console_form, wait_ax
+from .oauth import CLOUD, _missing, _form_field, wait_ax
 from google.oauth2.credentials import Credentials
 
 __all__ = [
@@ -204,14 +204,10 @@ async def create_project_ui(
 ) -> str: # Created `project_id`
     "Create a Google Cloud project through the Cloud Console UI."
     await page.goto(CREATE_URL, timeout=timeout)
-    tree = await wait_ax(page, 'textbox', 'Project name', timeout=timeout)
-    await page.fill_text(console_form(tree).find('textbox', 'Project name'), name or project_id)
-    tree = await wait_ax(page, 'button', 'Edit the project id.', timeout=timeout)
-    await page.click(console_form(tree).find('button', 'Edit the project id.'))
-    tree = await wait_ax(page, 'textbox', 'Project ID', timeout=timeout)
-    await page.fill_text(console_form(tree).find('textbox', 'Project ID'), project_id)
-    tree = await wait_ax(page, 'button', 'Create', timeout=timeout)
-    await page.click(console_form(tree).find('button', 'Create'))
+    await page.fill_text(await _form_field(page, 'textbox', 'Project name', timeout), name or project_id)
+    await page.click(await _form_field(page, 'button', 'Edit the project id.', timeout))
+    await page.fill_text(await _form_field(page, 'textbox', 'Project ID', timeout), project_id)
+    await page.click(await _form_field(page, 'button', 'Create', timeout))
     await wait_ax(page, 'button', f'Navigate to {project_id} project', timeout=timeout)
     return project_id
 
