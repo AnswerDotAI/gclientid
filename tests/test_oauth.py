@@ -1,8 +1,8 @@
-import pytest
+import asyncio, pytest
 from urllib.parse import parse_qs, urlparse
 
 from gclientid.oauth import (CLOUD, DEV_REDIRECT_URIS, GOOGLE_APPS, LOCAL_REDIRECT_URI, MAX, REMOTE_REDIRECT_URI, _auth_request,
-    _callback_code, _client_config, _matching_refresh, _verified_email, oauth_config)
+    _callback_code, ConsoleProject, _matching_refresh, _verified_email, oauth_config)
 
 
 def test_callback_code():
@@ -34,9 +34,14 @@ def test_auth_redirect():
     with pytest.raises(ValueError, match='does not allow'): check(desktop, REMOTE_REDIRECT_URI, desktop=True)
 
 
-def test_client_config():
-    assert _client_config({'web': {'client_id': 'w'}}) == ({'client_id': 'w'}, False)
-    assert _client_config({'installed': {'client_id': 'd'}}) == ({'client_id': 'd'}, True)
+def test_saved_desktop_client(tmp_path):
+    path = tmp_path/'oauth-client.json'
+    project = ConsoleProject(None, 'demo')
+    path.write_text('{"installed":{"project_id":"demo"}}')
+    assert asyncio.run(project.ensure_client(path, desktop=True)) == path
+    with pytest.raises(ValueError, match='project'): asyncio.run(ConsoleProject(None, 'other').ensure_client(path, desktop=True))
+    path.write_text('{"web":{"project_id":"demo"}}')
+    with pytest.raises(ValueError, match='Desktop'): asyncio.run(project.ensure_client(path, desktop=True))
 
 
 def test_presets():

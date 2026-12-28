@@ -1,6 +1,7 @@
 import asyncio, pytest
 from fastcore.script import anno_parser
-from gclientid.cli import _Profile, provision
+from gclientid.cli import provision
+from gclientid.creds import _Profile
 from gclientid.config import project_id
 
 

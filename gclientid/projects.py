@@ -1,6 +1,6 @@
 """Create, inspect, and soft-delete Google Cloud projects, grant IAM roles, and enable APIs.
 
-REST helpers call Resource Manager and Service Usage using an owner's stored `cloud-platform` token (`cloud_creds`) and accept either a bare project ID or a `projects/<id>` resource name for `project`, while the Console UI helpers provide the fallback path for bootstrapping a first project without an existing Cloud token.
+REST helpers call Resource Manager and Service Usage using an owner's stored `cloud-platform` token (`cloud_creds`) and accept either a bare project ID or a `projects/<id>` resource name for `project`. To set up your first project without a Cloud token, use `ConsoleProject.ensure_project_ui`.
 
 ```python
 await provision_project(
@@ -17,21 +17,18 @@ Functions raise `RuntimeError` for Google API errors, missing or ambiguous proje
 import asyncio, time
 
 import httpx2
-from fastcdp import Page
 from fastcore.basics import chunked
 
 from .creds import oauth_creds, refresh_creds
-from .oauth import CLOUD, _missing, _form_field, wait_ax
+from .oauth import CLOUD, _missing
 from google.oauth2.credentials import Credentials
 
 __all__ = [
     'provision_project', 'delete_project', 'find_organization', 'create_project', 'find_project',
     'enabled_apis', 'enable_apis', 'grant_project_roles', 'cloud_creds',
-    'ensure_project_ui', 'project_exists_ui', 'create_project_ui',
 ]
 
 PROJECT_ROLES = ('roles/serviceusage.serviceUsageConsumer',)
-CREATE_URL = 'https://console.cloud.google.com/projectcreate'
 RESOURCE_MANAGER = 'https://cloudresourcemanager.googleapis.com/v3'
 SERVICE_USAGE = 'https://serviceusage.googleapis.com/v1'
 
@@ -169,46 +166,4 @@ async def grant_project_roles(
 async def cloud_creds(account:str) -> Credentials:
     "Load the owner's stored token, requiring Google Cloud (`cloud-platform`) access."
     return await oauth_creds(account=account, scopes=CLOUD.scopes)
-
-
-"""## Console UI fallback
-
-Browser-driven Console helpers used by `gclientid` when provisioning a first project without an existing `cloud-platform` token.
-"""
-
-
-async def ensure_project_ui(
-    page:Page, # Signed-in Google Cloud Console page
-    project_id:str, # Google Cloud project ID to ensure
-    name:str|None=None, # Display name when creating; defaults to `project_id`
-    timeout:int=30, # Seconds to wait for each Console step
-) -> str: # Ensured `project_id`
-    "Create `project_id` through the Cloud Console UI unless it already exists."
-    if not await project_exists_ui(page, project_id, timeout): await create_project_ui(page, project_id, name, timeout)
-    return project_id
-
-
-async def project_exists_ui(page:Page, project_id:str, timeout:int=10) -> bool:
-    "Return whether the signed-in Console account can open `project_id`."
-    await page.goto(f'https://console.cloud.google.com/welcome?project={project_id}', timeout=timeout)
-    label = f'Copy Project ID to clipboard: {project_id}'
-    tree = await wait_ax(page, 'button', pred=lambda n: n.name in (label, 'Create or select a project'), timeout=timeout)
-    return bool(tree.find('button', label))
-
-
-async def create_project_ui(
-    page:Page, # Signed-in Google Cloud Console page
-    project_id:str, # Desired globally unique Google Cloud project ID
-    name:str|None=None, # Display name; defaults to `project_id`
-    timeout:int=30, # Seconds to wait for each Console step
-) -> str: # Created `project_id`
-    "Create a Google Cloud project through the Cloud Console UI."
-    await page.goto(CREATE_URL, timeout=timeout)
-    await page.fill_text(await _form_field(page, 'textbox', 'Project name', timeout), name or project_id)
-    await page.click(await _form_field(page, 'button', 'Edit the project id.', timeout))
-    await page.fill_text(await _form_field(page, 'textbox', 'Project ID', timeout), project_id)
-    await page.click(await _form_field(page, 'button', 'Create', timeout))
-    await wait_ax(page, 'button', f'Navigate to {project_id} project', timeout=timeout)
-    return project_id
-
 
