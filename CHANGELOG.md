@@ -1,5 +1,12 @@
 <!-- do not remove -->
 
+## 0.1.20
+
+### New Features
+
+- Configure OAuth clients through ConsoleProject and verify the signed-in owner ([#34](https://github.com/AnswerDotAI/gclientid/pull/34)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.19
 
 ### Bug Fixes
