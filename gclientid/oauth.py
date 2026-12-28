@@ -1,15 +1,16 @@
 """OAuth scope presets, Cloud Console app/client automation, and PKCE authorization for `gclientid`.
 
-Connect to a signed-in Chrome session with `connect_browser`, configure an External or Internal OAuth app with `configure_app`, create a Web or Desktop client with `create_client`, register extra redirect URIs with `add_redirects`, and authorize accounts with `authorize_google`.
+Use `ConsoleProject` in a signed-in Chrome tab to configure an External or Internal OAuth app, create a Web or Desktop client and register redirect URIs. Use `authorize_google` for local or remote account authorization.
 
 ```python
+from gclientid import client_file
 cdp, page = await connect_browser()
-await configure_app(page, project_id, internal=True, support_email='me@example.com')
-await create_client(page, project_id, 'oauth-client-internal.json')
-await add_redirects(page, 'oauth-client-internal.json', ['http://localhost:3000/redirect'])
+project = ConsoleProject(page, project_id)
+await project.configure_app(internal=True, support_email='me@example.com')
+client_path = await project.ensure_client(client_file(internal=True), redirects=['http://localhost:3000/redirect'])
 ```
 
-Functions raise `ValueError` for unknown presets, Desktop redirect registration, or ambiguous account matches, `FileExistsError` when `create_client` targets an existing path, and `RuntimeError` for Chrome debugging, Console UI, or Google OAuth errors.
+Functions raise `ValueError` for unknown presets, a saved client from another project, Desktop redirect registration, or ambiguous account matches, `FileExistsError` when `create_client` targets an existing path, and `RuntimeError` for Chrome debugging, Console UI, or Google OAuth errors.
 """
 # - order: 3
 # - title: Presets and Console OAuth setup
@@ -22,18 +23,15 @@ from urllib.parse import parse_qs, urlencode, urlparse
 import httpx2
 from fastcdp import AXNode, CDP, Page
 from fastcore.aio import wait_until
-from fastcore.basics import listify
+from fastcore.basics import listify, store_attr
 from fastcore.meta import delegates
 from fastcore.xtras import atomic_save
-
-from .creds import _missing_scopes
 
 __all__ = [
     'Preset', 'IDENTITY', 'GMAIL', 'GOOGLE_APPS', 'CLOUD', 'WORKSPACE_ADDON', 'WORKSPACE_ADMIN', 'COLAB', 'MAX',
     'PRESETS', 'DEV_REDIRECT_URIS', 'REDIRECT_URIS', 'oauth_config', 'connect_browser', 'wait_saved',
-    'signin_challenge', 'wait_signin', 'wait_google', 'wait_ax', 'console_form', 'console_account', 'configure_app',
-    'redirect_values', 'add_redirect_fields', 'create_client', 'add_redirects', 'authorize_google', 'setup_auth',
-    'domain_values', 'set_branding', 'set_scopes', 'publish_app',
+    'signin_challenge', 'wait_signin', 'wait_google', 'wait_ax', 'console_form', 'console_account', 'ConsoleProject',
+    'redirect_values', 'add_redirect_fields', 'domain_values', 'authorize_google',
 ]
 
 
@@ -91,6 +89,7 @@ def oauth_config(
     return PRESETS[preset] + Preset(listify(scopes), listify(apis))
 
 
+CREATE_URL = 'https://console.cloud.google.com/projectcreate'
 HOME_URL = 'https://answerdotai.github.io/gclientid/'
 PRIVACY_URL = f'{HOME_URL}privacy/'
 DOMAIN = 'answerdotai.github.io'
@@ -108,10 +107,7 @@ MANAGED_PROFILE_NOTICE = 'chrome://managed-user-profile-notice/'
 SIGNIN_CHALLENGE = r"location.hostname === 'accounts.google.com' && /\/challenge\/|\/signin\/confirmidentifier/.test(location.pathname)"
 
 
-"""## Cloud Console OAuth setup
-
-Connect to a signed-in Chrome session with `connect_browser`, configure the OAuth app with `configure_app`, create a Web or Desktop client with `create_client`, register redirect URIs with `add_redirects`, and run local or remote PKCE authorization with `authorize_google`.
-"""
+"""## Cloud Console OAuth setup"""
 
 async def _connect_browser(default_browser, **kwargs):
     try: return await (CDP.connect(**kwargs) if default_browser else CDP.remote())
@@ -192,10 +188,6 @@ async def wait_ax(
     return tree
 
 
-async def _form_field(page, role, name, timeout):
-    return (await _wait_match(page, role, name, timeout, form=True))[1]
-
-
 async def _wait_match(page, role, name, timeout, *, form=False, **kwargs):
     async def ready():
         tree = await page.ax_tree()
@@ -215,35 +207,11 @@ def console_form(tree:AXNode):
     return tree.find('form', within='main')
 
 
-async def _save_form(page, label, timeout):
-    form = console_form(await page.ax_tree())
-    await page.click(form.find('button', 'Save'), timeout=timeout)
-    await wait_saved(page, timeout, label)
-
-
 async def console_account(page:Page, timeout:int=10) -> str:
     "Return the email of the Google account signed into the Cloud Console."
     await page.goto('https://console.cloud.google.com/welcome', timeout=timeout)
     _,account = await _wait_match(page, 'button', re.compile('Account:'), timeout)
     return account.name.rsplit('(', 1)[1].rstrip(')')
-
-
-async def configure_app(
-    page:Page, # Signed-in Google Cloud Console page
-    project_id:str, # Existing Google Cloud project ID
-    name:str='gclientids', # OAuth application name
-    scopes=MAX.scopes, # Scopes to declare on the Data Access page
-    internal:bool=False, # Restrict OAuth authorization to the Cloud project's organization?
-    support_email:str=None, # Require this support/contact email in the signed-in Console session
-    accept_terms:bool=True, # Accept Google's API Services terms without pausing?
-    timeout:int=10, # Seconds to wait for each Console operation
-    terms_timeout:int=600, # Seconds to wait while the developer handles the terms screen
-):
-    "Idempotently configure the project's OAuth app: audience, branding, declared scopes, and publication"
-    await setup_auth(page, project_id, name, internal, support_email, accept_terms, timeout, terms_timeout)
-    await set_branding(page, project_id, timeout)
-    await set_scopes(page, project_id, scopes, timeout)
-    if not internal: await publish_app(page, project_id, timeout)
 
 
 def _missing(requested, current=()):
@@ -285,67 +253,243 @@ def _created_client(tree):
     return dialog,dict(client_id=client_id, client_secret=client_secret)
 
 
-def _client_config(data:dict):
-    "The client dict inside Google's client JSON, and whether it is a Desktop (`installed`) client"
-    desktop = 'installed' in data
-    return data['installed' if desktop else 'web'],desktop
-
-
-async def create_client(
-    page:Page, # Signed-in Google Cloud Console page
-    project_id:str, # Google Cloud project ID whose OAuth app `configure_app` has set up
-    path:str|Path='oauth-client.json', # Destination for Google's client JSON
-    name:str='gclientids', # OAuth client name
-    desktop:bool=False, # Create a Desktop client instead of a Web client?
-    redirects=REDIRECT_URIS, # Authorized redirect URIs of a Web client
-    timeout:int=10, # Seconds to wait for each Console operation
-) -> dict:
-    "Create an OAuth client and save its client JSON, in Google's `web` or `installed` shape"
-    path = Path(path)
-    if path.exists(): raise FileExistsError(path)
-    if desktop: app_type,kind,redirects = 'Desktop app','installed',list(DESKTOP_REDIRECT_URIS)
-    else: app_type,kind,redirects = 'Web application','web',_missing(redirects)
-    await page.goto(f'https://console.cloud.google.com/auth/clients/create?project={project_id}', timeout=timeout)
-    tree = await wait_ax(page, 'heading', 'Create OAuth client ID', timeout=timeout)
-    await page.click(tree.find('combobox', 'Application type'))
-    _,option = await _wait_match(page, 'option', app_type, timeout)
-    await page.click(option)
-    tree,field = await _wait_match(page, 'textbox', 'Name', timeout, form=True)
-    await page.fill_text(field, name)
-    if not desktop: tree = await add_redirect_fields(page, redirects, tree, timeout)
-    await page.click(console_form(tree).find('button', 'Create'))
-    tree = await wait_ax(page, 'term', 'Client secret', timeout=timeout)
-    dialog,client = _created_client(tree)
-    client.update(project_id=project_id, auth_uri=AUTH_URI, token_uri=TOKEN_URI, auth_provider_x509_cert_url=CERT_URI, redirect_uris=redirects)
-    config = {kind: client}
-    _write_json(path, config)
-    await page.click(dialog.find('button', 'OK'))
-    return config
-
-
-async def add_redirects(
-    page:Page, # Signed-in Google Cloud Console page
-    path:str|Path, # Stored Web client JSON
-    redirects=REDIRECT_URIS, # Redirect URIs that must be registered
-    timeout:int=10, # Seconds to wait for each Console operation
-) -> list:
-    "Register any of `redirects` the Web client lacks, in Google and in its JSON; returns the registered list"
-    path = Path(path)
+def _read_client(path, project=None, expected_desktop=None):
     data = json.loads(path.read_text())
-    client,desktop = _client_config(data)
-    if desktop: raise ValueError('Desktop clients accept any loopback redirect; only Web clients register URIs')
-    await page.goto(f'https://console.cloud.google.com/auth/clients/{client["client_id"]}?project={client["project_id"]}', timeout=timeout)
-    tree = await wait_ax(page, 'group', 'Authorized redirect URIs', timeout=timeout)
-    current = redirect_values(tree)
-    missing = _missing(redirects, current)
-    if missing:
-        tree = await add_redirect_fields(page, missing, tree, timeout)
-        await page.click_and_wait(console_form(tree).find('button', 'Save'), timeout=timeout)
-        current.extend(missing)
-    if client.get('redirect_uris') != current:
-        client['redirect_uris'] = current
-        _write_json(path, data)
-    return current
+    desktop = 'installed' in data
+    if expected_desktop is not None and desktop != expected_desktop:
+        raise ValueError(f'{path} must contain a {"Desktop" if expected_desktop else "Web"} client')
+    client = data['installed' if desktop else 'web']
+    if project and (saved := client['project_id']) != project:
+        raise ValueError(f'{path} belongs to project {saved}, not {project}. Use a separate --output directory.')
+    return data,client,desktop
+
+
+_domain = re.compile('Authorized domain')
+
+def domain_values(tree:AXNode) -> list[str]:
+    "Return the authorized-domain values shown on the Branding page."
+    return [n.value for n in console_form(tree).find_all('textbox', _domain) if n.value]
+
+
+class ConsoleProject:
+    "A Google Cloud project in a signed-in Console tab. Use `configure_app` or run each consent-screen step separately."
+    def __init__(
+        self,
+        page:Page, # Signed-in Google Cloud Console page
+        project_id:str, # Google Cloud project ID to open or create
+        timeout:int=10, # Seconds to wait for each Console operation
+    ): store_attr()
+
+    async def _open(self, route, role, name=None, **kwargs):
+        await self.page.goto(f'https://console.cloud.google.com/{route}?project={self.project_id}', timeout=self.timeout)
+        return await wait_ax(self.page, role, name, timeout=self.timeout, **kwargs)
+
+    async def _form_field(self, role, name):
+        return (await _wait_match(self.page, role, name, self.timeout, form=True))[1]
+
+    async def _save_form(self, label):
+        form = console_form(await self.page.ax_tree())
+        await self.page.click(form.find('button', 'Save'), timeout=self.timeout)
+        await wait_saved(self.page, self.timeout, label)
+
+    async def ensure_project_ui(
+        self,
+        name:str|None=None, # Display name when creating; defaults to `project_id`
+    ) -> str: # Ensured `project_id`
+        "Create `project_id` through the Cloud Console UI unless it already exists."
+        if not await self.project_exists_ui(): await self.create_project_ui(name)
+        return self.project_id
+
+    async def project_exists_ui(self) -> bool:
+        "Return whether the signed-in Console account can open `project_id`."
+        label = f'Copy Project ID to clipboard: {self.project_id}'
+        tree = await self._open('welcome', 'button', pred=lambda n: n.name in (label, 'Create or select a project'))
+        return bool(tree.find('button', label))
+
+    async def create_project_ui(
+        self,
+        name:str|None=None, # Display name; defaults to `project_id`
+    ) -> str: # Created `project_id`
+        "Create a Google Cloud project through the Cloud Console UI."
+        await self.page.goto(CREATE_URL, timeout=self.timeout)
+        await self.page.fill_text(await self._form_field('textbox', 'Project name'), name or self.project_id)
+        await self.page.click(await self._form_field('button', 'Edit the project id.'))
+        await self.page.fill_text(await self._form_field('textbox', 'Project ID'), self.project_id)
+        await self.page.click(await self._form_field('button', 'Create'))
+        await wait_ax(self.page, 'button', f'Navigate to {self.project_id} project', timeout=self.timeout)
+        return self.project_id
+
+    async def setup_auth(
+        self,
+        name:str='gclientids', # OAuth application name
+        internal:bool=False, # Restrict authorization to the project's organization?
+        support_email:str=None, # Require this support/contact email in the signed-in Console session
+        accept_terms:bool=True, # Accept Google's API Services terms without pausing?
+        terms_timeout:int=600, # Seconds to wait for manual terms acceptance
+    ):
+        "Initialize the OAuth app's name, audience, and contact details unless it already exists"
+        tree = await self._open('auth/overview', 'heading', 'OAuth Overview')
+        if not (start := tree.find('link', 'Get started')): return
+
+        await self.page.click(start)
+        tree = await wait_ax(self.page, 'heading', re.compile('App Information'), timeout=self.timeout)
+        await self.page.fill_text(tree.find('textbox', 'App name'), name)
+        _,support = await _wait_match(self.page, 'combobox', 'User support email', self.timeout, pred=lambda n: not n.props.get('disabled'))
+        await self.page.click(support)
+        email = re.compile(rf'\A{re.escape(support_email)}\Z', re.I) if support_email else re.compile('@')
+        _,opt = await _wait_match(self.page, 'option', email, self.timeout)
+        await self.page.click(opt)
+
+        async def advance(label, step):
+            await self.page.click(await self._form_field('button', 'Next'))
+            return console_form(await wait_ax(self.page, 'heading', f'{label}, step {step} of 4, in progress', timeout=self.timeout))
+
+        form = await advance('Audience', 2)
+        await self.page.click(form.find('radio', 'Internal' if internal else 'External'))
+        form = await advance('Contact Information', 3)
+        await self.page.fill_text(form.find('textbox', 'Text field for emails'), opt.name)
+        await self.page.press('Enter')
+        form = await advance('Finish', 4)
+        if accept_terms:
+            await self.page.click(form.find('checkbox', re.compile('I agree')))
+            await self.page.click(await self._form_field('button', 'Continue'))
+            await self.page.click(await self._form_field('button', 'Create'))
+        await wait_ax(self.page, 'heading', 'OAuth Overview', timeout=terms_timeout)
+
+    async def set_branding(self) -> bool:
+        "Set `gclientid`'s homepage, privacy URL, and authorized domain, returning whether anything changed."
+        urls = (('Application home page', HOME_URL), ('Application privacy policy link', PRIVACY_URL))
+        tree = await self._open('auth/branding', 'textbox', urls[0][0], within='main')
+        changes = [(k,v) for k,v in urls if tree.find('textbox', k, within='main').value != v]
+        add_domain = DOMAIN not in domain_values(tree)
+        if not changes and not add_domain: return False
+        main = self.page.ax('main')
+        for label,value in changes: await main.fill('textbox', label, value, timeout=self.timeout)
+        if add_domain:
+            await main.click('button', 'Add domain', timeout=self.timeout)
+            empty = lambda n: not n.value
+            await wait_ax(self.page, 'textbox', _domain, within='main', pred=empty, timeout=self.timeout)
+            await main.fill('textbox', _domain, DOMAIN, pred=empty, timeout=self.timeout)
+        await self._save_form('OAuth branding')
+        return True
+
+    async def set_scopes(
+        self,
+        scopes:list[str]|tuple[str, ...]=MAX.scopes, # Full scope URLs to ensure are declared on the app
+    ) -> list[str]: # Newly added scope URLs (empty when all were already declared)
+        "Add missing declared scopes without removing existing scopes, returning the newly added scopes."
+        missing = [s for s in scopes if s.startswith('https://')]
+        if not missing: return []
+        tree = await self._open('auth/scopes', 'button', 'Add or remove scopes')
+        while True:
+            names = {n.name for n in tree.find_all('gridcell', within='main')}
+            current = {name.replace(' ', '').replace('.../auth/', AUTH_SCOPE) for name in names}
+            missing = _missing(missing, current)
+            if not missing: return []
+            next_page = tree.find('button', re.compile('Next '), within='main', pred=lambda n: not n.props.get('disabled'))
+            if not next_page: break
+            await self.page.click(next_page)
+            tree = await wait_ax(self.page, 'gridcell', within='main', pred=lambda n: n.name not in names, timeout=self.timeout)
+        await self.page.click(tree.find('button', 'Add or remove scopes'))
+        title,field = 'Update selected scopes', 'Manually paste scopes'
+        await wait_ax(self.page, 'dialog', title, timeout=self.timeout)
+        dialog = self.page.ax('dialog', title)
+        await dialog.fill('textbox', field, '\n'.join(missing), timeout=self.timeout)
+        await dialog.click('button', 'Add to table', timeout=self.timeout)
+        await wait_ax(self.page, 'textbox', field, within=('dialog', title), pred=lambda n: not n.value, timeout=self.timeout)
+        await dialog.click('button', 'Update', timeout=self.timeout)
+        await self.page.wait_for_text(title, present=False, timeout=self.timeout)
+        await self._save_form('OAuth scope')
+        return missing
+
+    async def publish_app(self) -> None:
+        "Publish an External OAuth app unless it is already in production; do not use for Internal apps."
+        tree = await self._open('auth/audience', 'heading', 'Audience')
+        if tree.find(name='In production'): return
+        await self.page.click(tree.find('button', 'Publish app'))
+        _,dialog = await _wait_match(self.page, 'alertdialog', 'Push to production?', self.timeout)
+        await self.page.click(dialog.find('button', 'Confirm'))
+        await wait_ax(self.page, name='In production', timeout=self.timeout)
+
+    @delegates(setup_auth)
+    async def configure_app(
+        self,
+        scopes=MAX.scopes, # Scopes to declare on the Data Access page
+        internal:bool=False, # Restrict OAuth authorization to the Cloud project's organization?
+        **kwargs
+    ):
+        "Idempotently configure the project's OAuth app: audience, branding, declared scopes, and publication"
+        await self.setup_auth(internal=internal, **kwargs)
+        await self.set_branding()
+        await self.set_scopes(scopes)
+        if not internal: await self.publish_app()
+
+    async def ensure_client(
+        self,
+        path:str|Path, # Saved client JSON
+        name:str='gclientids', # Client name when creating
+        desktop:bool=False, # Desktop instead of Web client?
+        redirects=None, # Extra Web redirect URIs in addition to `REDIRECT_URIS`
+    ) -> Path:
+        "Create a missing client or update the saved Web client's redirects. Return the JSON path."
+        path = Path(path)
+        uris = [*REDIRECT_URIS, *listify(redirects)]
+        if not path.exists():
+            print(f'Creating the {"Desktop" if desktop else "Web"} OAuth client...')
+            await self.create_client(path, name, desktop, uris)
+        elif desktop: _read_client(path, self.project_id, expected_desktop=True)
+        else:
+            print('Updating the Web OAuth client redirect URIs...')
+            await self.add_redirects(path, uris)
+        return path
+
+    async def create_client(
+        self,
+        path:str|Path='oauth-client.json', # Destination for Google's client JSON
+        name:str='gclientids', # OAuth client name
+        desktop:bool=False, # Create a Desktop client instead of a Web client?
+        redirects=REDIRECT_URIS, # Authorized redirect URIs of a Web client
+    ) -> dict:
+        "Create an OAuth client and save its client JSON, in Google's `web` or `installed` shape"
+        path = Path(path)
+        if path.exists(): raise FileExistsError(path)
+        if desktop: app_type,kind,redirects = 'Desktop app','installed',list(DESKTOP_REDIRECT_URIS)
+        else: app_type,kind,redirects = 'Web application','web',_missing(redirects)
+        tree = await self._open('auth/clients/create', 'heading', 'Create OAuth client ID')
+        await self.page.click(tree.find('combobox', 'Application type'))
+        _,option = await _wait_match(self.page, 'option', app_type, self.timeout)
+        await self.page.click(option)
+        tree,field = await _wait_match(self.page, 'textbox', 'Name', self.timeout, form=True)
+        await self.page.fill_text(field, name)
+        if not desktop: tree = await add_redirect_fields(self.page, redirects, tree, self.timeout)
+        await self.page.click(console_form(tree).find('button', 'Create'))
+        tree = await wait_ax(self.page, 'term', 'Client secret', timeout=self.timeout)
+        dialog,client = _created_client(tree)
+        client.update(project_id=self.project_id, auth_uri=AUTH_URI, token_uri=TOKEN_URI, auth_provider_x509_cert_url=CERT_URI, redirect_uris=redirects)
+        config = {kind: client}
+        _write_json(path, config)
+        await self.page.click(dialog.find('button', 'OK'))
+        return config
+
+    async def add_redirects(
+        self,
+        path:str|Path, # Stored Web client JSON
+        redirects=REDIRECT_URIS, # Redirect URIs that must be registered
+    ) -> list:
+        "Register any of `redirects` the Web client lacks, in Google and in its JSON; returns the registered list"
+        path = Path(path)
+        data,client,_ = _read_client(path, self.project_id, expected_desktop=False)
+        tree = await self._open(f'auth/clients/{client["client_id"]}', 'group', 'Authorized redirect URIs')
+        current = redirect_values(tree)
+        missing = _missing(redirects, current)
+        if missing:
+            tree = await add_redirect_fields(self.page, missing, tree, self.timeout)
+            await self.page.click_and_wait(console_form(tree).find('button', 'Save'), timeout=self.timeout)
+            current.extend(missing)
+        if client.get('redirect_uris') != current:
+            client['redirect_uris'] = current
+            _write_json(path, data)
+        return current
 
 
 def _callback_code(payload, state):
@@ -447,33 +591,20 @@ async def _drive_oauth(page, account, timeout):
     if tree and (allow := tree.find('button', 'Allow')): await page.dom_click(allow)
 
 
-async def _dismiss_managed_profile_notice(cdp, target_id, return_target, timeout):
+async def _dismiss_managed_profile_notice(notice, return_target, timeout):
     "Dismiss Chrome's offer to turn a Workspace web login into a managed browser profile."
-    notice = await cdp.attach_page(target_id)
     tree = await notice.ax().wait('button', 'Use Chrome without an account', timeout=timeout)
     await notice.dom_click(tree.find('button', 'Use Chrome without an account'))
-    await cdp.target.activateTarget(targetId=return_target)
+    await notice.cdp.target.activateTarget(targetId=return_target)
 
 
 async def _watch_managed_profile_notices(cdp, return_target, timeout):
     "Dismiss managed-profile notices for the duration of a CDP OAuth flow."
     seen = set()
-    try:
-        async with cdp.on('Target.targetCreated', 'Target.targetInfoChanged') as events:
-            await cdp.target.setDiscoverTargets(discover=True)
-
-            async def handle(info):
-                if info.get('type') != 'page' or info.get('url') != MANAGED_PROFILE_NOTICE: return
-                target_id = info['targetId']
-                if target_id in seen: return
-                seen.add(target_id)
-                await _dismiss_managed_profile_notice(cdp, target_id, return_target, timeout)
-
-            for info in await cdp.pages: await handle(info)
-            while True: await handle((await events.get())['params']['targetInfo'])
-    finally:
-        try: await cdp.target.setDiscoverTargets(discover=False)
-        except (RuntimeError, TimeoutError): pass
+    while True:
+        notice = await cdp.wait_for_new_page(seen, url=MANAGED_PROFILE_NOTICE, timeout=timeout)
+        seen.add(notice.t)
+        await _dismiss_managed_profile_notice(notice, return_target, timeout)
 
 
 async def _open_cdp(cdp, auth_url, account, timeout):
@@ -522,6 +653,12 @@ async def _exchange(client, code, verifier, redirect_uri, account):
     return token
 
 
+def _granted_scopes(saved):
+    granted = saved.get('scopes') or ()
+    return granted.split() if isinstance(granted, str) else granted
+
+def _missing_scopes(saved, scopes): return sorted(set(scopes or ()).difference(_granted_scopes(saved)))
+
 def _matching_refresh(previous, client, scopes, account):
     "Return a matching saved refresh token that covers the requested scopes"
     if previous.get('client_id') != client['client_id']: return
@@ -553,7 +690,7 @@ async def authorize_google(
     open_browser:bool=True, # Open the appapis authorization URL in the default browser?
 ) -> dict:
     "Authorize Google APIs and save refreshable token JSON"
-    client,desktop = _client_config(json.loads(Path(client_path).read_text()))
+    _,client,desktop = _read_client(Path(client_path))
     token_path = Path(token_path)
     previous = json.loads(token_path.read_text()) if token_path.exists() else {}
     scopes = oauth_config(preset, scopes).scopes
@@ -578,121 +715,3 @@ async def authorize_google(
     token = _authorized_user(token, client, refresh)
     _write_json(token_path, token)
     return token
-
-
-"""## Consent-screen steps
-
-For finer control than `configure_app`, call the individual idempotent Cloud Console consent-screen steps directly.
-"""
-
-async def setup_auth(
-    page:Page, # Signed-in Google Cloud Console page
-    project_id:str, # Existing Google Cloud project ID
-    name:str='gclientids', # OAuth application name
-    internal:bool=False, # Restrict authorization to the project's organization?
-    support_email:str=None, # Require this support/contact email in the signed-in Console session
-    accept_terms:bool=True, # Accept Google's API Services terms without pausing?
-    timeout:int=10, # Seconds to wait for each Console operation
-    terms_timeout:int=600, # Seconds to wait for manual terms acceptance
-):
-    "Initialize the OAuth app's name, audience, and contact details unless it already exists"
-    await page.goto(f'https://console.cloud.google.com/auth/overview?project={project_id}', timeout=timeout)
-    tree = await wait_ax(page, 'heading', 'OAuth Overview', timeout=timeout)
-    if not (start := tree.find('link', 'Get started')): return
-
-    await page.click(start)
-    tree = await wait_ax(page, 'heading', re.compile('App Information'), timeout=timeout)
-    await page.fill_text(tree.find('textbox', 'App name'), name)
-    _,support = await _wait_match(page, 'combobox', 'User support email', timeout, pred=lambda n: not n.props.get('disabled'))
-    await page.click(support)
-    email = re.compile(rf'\A{re.escape(support_email)}\Z', re.I) if support_email else re.compile('@')
-    _,opt = await _wait_match(page, 'option', email, timeout)
-    await page.click(opt)
-
-    async def advance(label, step):
-        await page.click(await _form_field(page, 'button', 'Next', timeout))
-        return console_form(await wait_ax(page, 'heading', f'{label}, step {step} of 4, in progress', timeout=timeout))
-
-    form = await advance('Audience', 2)
-    await page.click(form.find('radio', 'Internal' if internal else 'External'))
-    form = await advance('Contact Information', 3)
-    await page.fill_text(form.find('textbox', 'Text field for emails'), opt.name)
-    await page.press('Enter')
-    form = await advance('Finish', 4)
-    if accept_terms:
-        await page.click(form.find('checkbox', re.compile('I agree')))
-        await page.click(await _form_field(page, 'button', 'Continue', timeout))
-        await page.click(await _form_field(page, 'button', 'Create', timeout))
-    await wait_ax(page, 'heading', 'OAuth Overview', timeout=terms_timeout)
-
-
-_domain = re.compile('Authorized domain')
-
-def domain_values(tree:AXNode) -> list[str]:
-    "Return the authorized-domain values shown on the Branding page."
-    return [n.value for n in console_form(tree).find_all('textbox', _domain) if n.value]
-
-
-async def set_branding(page:Page, project_id:str, timeout:int=10) -> bool:
-    "Set `gclientid`'s homepage, privacy URL, and authorized domain, returning whether anything changed."
-    await page.goto(f'https://console.cloud.google.com/auth/branding?project={project_id}', timeout=timeout)
-    urls = (('Application home page', HOME_URL), ('Application privacy policy link', PRIVACY_URL))
-    tree = await wait_ax(page, 'textbox', urls[0][0], within='main', timeout=timeout)
-    changes = [(k,v) for k,v in urls if tree.find('textbox', k, within='main').value != v]
-    add_domain = DOMAIN not in domain_values(tree)
-    if not changes and not add_domain: return False
-    main = page.ax('main')
-    for label,value in changes: await main.fill('textbox', label, value, timeout=timeout)
-    if add_domain:
-        await main.click('button', 'Add domain', timeout=timeout)
-        empty = lambda n: not n.value
-        await wait_ax(page, 'textbox', _domain, within='main', pred=empty, timeout=timeout)
-        await main.fill('textbox', _domain, DOMAIN, pred=empty, timeout=timeout)
-    await _save_form(page, 'OAuth branding', timeout)
-    return True
-
-
-async def set_scopes(
-    page:Page, # Signed-in Google Cloud Console page
-    project_id:str, # Google Cloud project ID
-    scopes:list[str]|tuple[str, ...]=MAX.scopes, # Full scope URLs to ensure are declared on the app
-    timeout:int=10, # Seconds to wait for each Console operation
-) -> list[str]: # Newly added scope URLs (empty when all were already declared)
-    "Add missing declared scopes without removing existing scopes, returning the newly added scopes."
-    missing = [s for s in scopes if s.startswith('https://')]
-    if not missing: return []
-    await page.goto(f'https://console.cloud.google.com/auth/scopes?project={project_id}', timeout=timeout)
-    tree = await wait_ax(page, 'button', 'Add or remove scopes', timeout=timeout)
-    while True:
-        names = {n.name for n in tree.find_all('gridcell', within='main')}
-        current = {name.replace(' ', '').replace('.../auth/', AUTH_SCOPE) for name in names}
-        missing = _missing(missing, current)
-        if not missing: return []
-        next_page = tree.find('button', re.compile('Next '), within='main', pred=lambda n: not n.props.get('disabled'))
-        if not next_page: break
-        await page.click(next_page)
-        tree = await wait_ax(page, 'gridcell', within='main', pred=lambda n: n.name not in names, timeout=timeout)
-    await page.click(tree.find('button', 'Add or remove scopes'))
-    title,field = 'Update selected scopes', 'Manually paste scopes'
-    await wait_ax(page, 'dialog', title, timeout=timeout)
-    dialog = page.ax('dialog', title)
-    await dialog.fill('textbox', field, '\n'.join(missing), timeout=timeout)
-    await dialog.click('button', 'Add to table', timeout=timeout)
-    await wait_ax(page, 'textbox', field, within=('dialog', title), pred=lambda n: not n.value, timeout=timeout)
-    await dialog.click('button', 'Update', timeout=timeout)
-    await page.wait_for_text(title, present=False, timeout=timeout)
-    await _save_form(page, 'OAuth scope', timeout)
-    return missing
-
-
-async def publish_app(page:Page, project_id:str, timeout:int=10) -> None:
-    "Publish an External OAuth app unless it is already in production; do not use for Internal apps."
-    await page.goto(f'https://console.cloud.google.com/auth/audience?project={project_id}', timeout=timeout)
-    tree = await wait_ax(page, 'heading', 'Audience', timeout=timeout)
-    if tree.find(name='In production'): return
-    await page.click(tree.find('button', 'Publish app'))
-    _,dialog = await _wait_match(page, 'alertdialog', 'Push to production?', timeout)
-    await page.click(dialog.find('button', 'Confirm'))
-    await wait_ax(page, name='In production', timeout=timeout)
-
-

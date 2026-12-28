@@ -78,7 +78,7 @@ When an existing gclientid token has `cloud-platform` access, `--owner` instead 
 gclientid --owner me@example.com
 ```
 
-Chrome must also be signed into that account so gclientid can require the same support/contact email. API provisioning grants the owner explicit Service Usage Consumer access. `--internal` requires this path because the owner token resolves the Workspace organization.
+`gclientid` checks that the signed-in Console account matches `--owner` before it creates a project, grants roles or enables APIs. API provisioning grants the owner explicit Service Usage Consumer access. `--internal` requires this path because the owner token resolves the Workspace organization.
 
 The default External setup prepares an owner token automatically. To add Cloud access to an account with an existing client:
 
@@ -191,7 +191,7 @@ creds = await oauth_creds(account='alice@example.com')
 desktop = await oauth_creds(account='alice@example.com', desktop=True)
 ```
 
-Pass `--output` to either command to use another credential directory. Provisioning converges on the requested state and never replaces an existing client; successful authorization replaces only the selected account's token.
+Pass `--output` to either command to use another credential directory. The `--owner` grant still comes from the default directory's External Web client. Provisioning converges on the requested state and never replaces an existing client; successful authorization replaces only the selected account's token.
 
 ## How authorization is protected
 
@@ -232,21 +232,22 @@ client_path = await provision(authorize='me@example.com', desktop=True, cdp_chro
 token_path = await authorize_account('other@example.com', desktop=True, cdp_chrome=True)
 ```
 
-Each Console step is its own function taking a signed-in page: `console_account`, `ensure_project_ui`, `configure_app`, `create_client`, and `add_redirects`. For finer control, call `setup_auth`, `set_branding`, `set_scopes`, and `publish_app` separately instead of `configure_app`. `set_branding` returns whether it changed anything. `set_scopes` adds missing scopes and returns the added list. `publish_app` is for External apps. See `doc(gclientid.skill)` for the semi-interactive workflow and credential-file handoff.
+Use `console_account(page)` to identify the signed-in owner. Pass the page and project ID to `ConsoleProject` once. Call its `ensure_project_ui` method to find or create the project without Cloud credentials. For finer control, call `setup_auth`, `set_branding`, `set_scopes`, and `publish_app` separately instead of `configure_app`. `set_branding` returns whether it changed anything. `set_scopes` adds missing scopes and returns the added list. `publish_app` is for External apps. See `doc(gclientid.skill)` for the semi-interactive workflow and credential-file handoff.
 
-`enable_apis` uses Service Usage with Cloud credentials. `provision_project` handles both the project and API steps through REST:
+`enable_apis` uses Service Usage with Cloud credentials. `provision_project` handles both the project and API steps through REST. To set up an Internal client, sign in to the Console as the owner. `ensure_client` registers extra redirects when creating the client or adds missing ones on a rerun. It returns the file path, not the secret:
 
 ```python
-from gclientid import add_redirects, configure_app, connect_browser, create_client, provision_project
+from gclientid import ConsoleProject, client_file, console_account, connect_browser, provision_project
 
 project_id = 'gclientids-your-unique-suffix'
-await provision_project('me@example.com', project_id, name='gclientids', domain='example.com',
+cdp, page = await connect_browser()
+owner = await console_account(page)
+await provision_project(owner, project_id, name='gclientids', domain='example.com',
     apis=['cloudresourcemanager.googleapis.com', 'gsuiteaddons.googleapis.com'])
 
-cdp, page = await connect_browser()
-await configure_app(page, project_id, internal=True, support_email='me@example.com')
-await create_client(page, project_id, 'oauth-client-internal.json')
-await add_redirects(page, 'oauth-client-internal.json', ['http://localhost:3000/redirect'])
+project = ConsoleProject(page, project_id)
+await project.configure_app(internal=True, support_email=owner)
+client_path = await project.ensure_client(client_file(internal=True), redirects=['http://localhost:3000/redirect'])
 ```
 
 `connect_browser()` targets normal Chrome and gives the user up to 60 seconds to approve the debugging connection. Use the dedicated profile with `connect_browser(default_browser=False)`.
