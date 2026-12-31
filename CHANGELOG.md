@@ -1,5 +1,12 @@
 <!-- do not remove -->
 
+## 0.1.21
+
+### Bug Fixes
+
+- Keep local OAuth authorization open for the redirect after a favicon request ([#35](https://github.com/AnswerDotAI/gclientid/pull/35)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.1.20
 
 ### New Features
