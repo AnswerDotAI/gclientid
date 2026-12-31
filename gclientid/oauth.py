@@ -15,12 +15,14 @@ Functions raise `ValueError` for unknown presets, a saved client from another pr
 # - order: 3
 # - title: Presets and Console OAuth setup
 
-import asyncio, base64, hashlib, json, re, secrets, webbrowser
+import asyncio, base64, hashlib, json, logging, re, secrets, webbrowser
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx2
+from websockets.asyncio.server import ServerConnection, serve
 from fastcdp import AXNode, CDP, Page
 from fastcore.aio import wait_until
 from fastcore.basics import listify, store_attr
@@ -521,31 +523,21 @@ def _auth_request(client, scopes, account, redirect_uri, force_consent, desktop=
     return 'https://accounts.google.com/o/oauth2/v2/auth?' + urlencode(params),verifier,state
 
 
-async def _start_callback(port):
-    "Start a one-shot loopback listener; returns the server, its redirect URI, and a future for the callback query string"
+@asynccontextmanager
+async def _local_callback(port):
+    "Listen for one OAuth redirect. Yield the bound loopback URI and a future for the query string."
     callback = asyncio.get_running_loop().create_future()
 
-    async def receive(reader, writer):
-        try:
-            request = (await asyncio.wait_for(reader.readline(), 5)).decode()
-            target = request.split()[1]
-            await asyncio.wait_for(reader.readuntil(b'\r\n\r\n'), 5)
-            query = urlparse(target).query
-            if not callback.done(): callback.set_result(query)
-            body = b'<h1>Authorization received</h1><p>You can close this tab.</p>'
-            status = b'200 OK'
-        except Exception as e:
-            if not callback.done(): callback.set_exception(e)
-            body,status = b'<h1>Invalid OAuth callback</h1>',b'400 Bad Request'
-        headers = b'HTTP/1.1 ' + status + b'\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ' + str(len(body)).encode() + b'\r\nConnection: close\r\n\r\n'
-        writer.write(headers + body)
-        await writer.drain()
-        writer.close()
-        await writer.wait_closed()
+    def receive(conn, request):
+        url = urlparse(request.path)
+        if url.path!='/' or not url.query or callback.done(): return conn.respond(404, 'Not found')
+        callback.set_result(url.query)
+        return conn.respond(200, 'Authorization received. You can close this tab.')
 
-    try: server = await asyncio.start_server(receive, '127.0.0.1', port)
+    logger = logging.Logger(__name__, logging.WARNING)  # Debug logs would include the authorization code.
+    try: server = await serve(ServerConnection.close, '127.0.0.1', port, process_request=receive, logger=logger)
     except OSError as e: raise RuntimeError(f'Local OAuth callback port {port} is busy; retry with --remote') from e
-    return server,f'http://127.0.0.1:{server.sockets[0].getsockname()[1]}/',callback
+    async with server: yield f'http://127.0.0.1:{server.sockets[0].getsockname()[1]}/',callback
 
 
 async def _oauth_stage(page, labels, timeout):
@@ -593,8 +585,8 @@ async def _drive_oauth(page, account, timeout):
 
 async def _dismiss_managed_profile_notice(notice, return_target, timeout):
     "Dismiss Chrome's offer to turn a Workspace web login into a managed browser profile."
-    tree = await notice.ax().wait('button', 'Use Chrome without an account', timeout=timeout)
-    await notice.dom_click(tree.find('button', 'Use Chrome without an account'))
+    button = await notice.ax().wait('button', 'Use Chrome without an account', timeout=timeout)
+    await notice.dom_click(button)
     await notice.cdp.target.activateTarget(targetId=return_target)
 
 
@@ -704,9 +696,8 @@ async def authorize_google(
         if open_browser: webbrowser.open(url)
         payload = input('Paste the result from oauth.appapis.org: ')
     else:
-        server,redirect,callback = await _start_callback(0 if desktop else LOCAL_PORT)
         timeout = 600
-        async with server, asyncio.timeout(timeout):
+        async with _local_callback(0 if desktop else LOCAL_PORT) as (redirect, callback), asyncio.timeout(timeout):
             url,verifier,state = _auth_request(client, scopes, account, redirect, not refresh, desktop)
             if cdp: await _open_cdp(cdp, url, account, timeout)
             else: webbrowser.open(url)

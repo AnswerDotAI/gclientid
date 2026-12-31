@@ -1,12 +1,18 @@
-import asyncio, pytest
+import asyncio, httpx2, pytest
 from urllib.parse import parse_qs, urlparse
 
 from gclientid.oauth import (CLOUD, DEV_REDIRECT_URIS, GOOGLE_APPS, LOCAL_REDIRECT_URI, MAX, REMOTE_REDIRECT_URI, _auth_request,
-    _callback_code, ConsoleProject, _matching_refresh, _verified_email, oauth_config)
+    _callback_code, _local_callback, ConsoleProject, _matching_refresh, _verified_email, oauth_config)
 
 
 def test_callback_code():
-    assert _callback_code('code=abc%2F123&state=expected', 'expected') == 'abc/123'
+    async def local():
+        async with _local_callback(0) as (uri, callback), httpx2.AsyncClient(trust_env=False) as http:
+            await http.get(uri+'favicon.ico')
+            response = await http.get(uri+'?code=abc%2F123&state=expected')
+            assert response.status_code == 200
+            return callback.result()
+    assert _callback_code(asyncio.run(local()), 'expected') == 'abc/123'
     with pytest.raises(RuntimeError, match='state did not match'): _callback_code('code=abc&state=wrong', 'expected')
     with pytest.raises(RuntimeError, match='access_denied: No thanks'):
         _callback_code('error=access_denied&error_description=No+thanks&state=expected', 'expected')
